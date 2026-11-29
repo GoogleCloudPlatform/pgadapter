@@ -61,30 +61,30 @@ public class SqlAlchemy2OrmTest extends AbstractMockServerTest {
 
   private static final String SELECT_ALL_TYPES_SQL =
       "SELECT "
-          + "all_types.col_bigint AS all_types_col_bigint, "
-          + "all_types.col_bool AS all_types_col_bool, "
-          + "all_types.col_bytea AS all_types_col_bytea, "
-          + "all_types.col_float4 AS all_types_col_float4, "
-          + "all_types.col_float8 AS all_types_col_float8, "
-          + "all_types.col_int AS all_types_col_int, "
-          + "all_types.col_numeric AS all_types_col_numeric, "
-          + "all_types.col_timestamptz AS all_types_col_timestamptz, "
-          + "all_types.col_interval AS all_types_col_interval, "
-          + "all_types.col_date AS all_types_col_date, "
-          + "all_types.col_varchar AS all_types_col_varchar, "
-          + "all_types.col_jsonb AS all_types_col_jsonb, "
-          + "all_types.col_array_bigint AS all_types_col_array_bigint, "
-          + "all_types.col_array_bool AS all_types_col_array_bool, "
-          + "all_types.col_array_bytea AS all_types_col_array_bytea, "
-          + "all_types.col_array_float4 AS all_types_col_array_float4, "
-          + "all_types.col_array_float8 AS all_types_col_array_float8, "
-          + "all_types.col_array_int AS all_types_col_array_int, "
-          + "all_types.col_array_numeric AS all_types_col_array_numeric, "
-          + "all_types.col_array_timestamptz AS all_types_col_array_timestamptz, "
-          + "all_types.col_array_interval AS all_types_col_array_interval, "
-          + "all_types.col_array_date AS all_types_col_array_date, "
-          + "all_types.col_array_varchar AS all_types_col_array_varchar, "
-          + "all_types.col_array_jsonb AS all_types_col_array_jsonb \n"
+          + "all_types.col_bigint, "
+          + "all_types.col_bool, "
+          + "all_types.col_bytea, "
+          + "all_types.col_float4, "
+          + "all_types.col_float8, "
+          + "all_types.col_int, "
+          + "all_types.col_numeric, "
+          + "all_types.col_timestamptz, "
+          + "all_types.col_interval, "
+          + "all_types.col_date, "
+          + "all_types.col_varchar, "
+          + "all_types.col_jsonb, "
+          + "all_types.col_array_bigint, "
+          + "all_types.col_array_bool, "
+          + "all_types.col_array_bytea, "
+          + "all_types.col_array_float4, "
+          + "all_types.col_array_float8, "
+          + "all_types.col_array_int, "
+          + "all_types.col_array_numeric, "
+          + "all_types.col_array_timestamptz, "
+          + "all_types.col_array_interval, "
+          + "all_types.col_array_date, "
+          + "all_types.col_array_varchar, "
+          + "all_types.col_array_jsonb \n"
           + "FROM all_types";
 
   private static final String SELECT_ALL_TYPES_SINGLE_ROW_SQL =
@@ -784,7 +784,7 @@ public class SqlAlchemy2OrmTest extends AbstractMockServerTest {
                         .build())
                 .build()));
     String selectAddressesSql =
-        "SELECT address.user_id AS address_user_id, address.id AS address_id, address.email_address AS address_email_address \n"
+        "SELECT address.user_id, address.id, address.email_address \n"
             + "FROM address \n"
             + "WHERE address.user_id IN ($1::INTEGER, $2::INTEGER, $3::INTEGER, $4::INTEGER, $5::INTEGER, $6::INTEGER)";
     mockSpanner.putStatementResult(
