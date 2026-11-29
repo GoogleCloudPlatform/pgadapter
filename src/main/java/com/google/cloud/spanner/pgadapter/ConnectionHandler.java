@@ -79,16 +79,15 @@ import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.spanner.admin.database.v1.InstanceName;
 import com.google.spanner.v1.DatabaseName;
-import com.google.spanner.v1.TransactionOptions.IsolationLevel;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.net.Socket;
 import java.net.SocketException;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.text.MessageFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -276,13 +275,6 @@ public class ConnectionHandler implements Runnable {
     } catch (SpannerException e) {
       spannerConnection.close();
       throw e;
-    }
-    // Override the 'unspecified' isolation level to prevent errors in drivers that query this
-    // setting at startup, and expect one of the supported PostgreSQL isolation levels.
-    // TODO: Once supported: Query the database for the default isolation level.
-    if (spannerConnection.getDefaultIsolationLevel()
-        == IsolationLevel.ISOLATION_LEVEL_UNSPECIFIED) {
-      spannerConnection.setDefaultIsolationLevel(IsolationLevel.SERIALIZABLE);
     }
     spannerConnection.setSavepointSupport(SavepointSupport.ENABLED);
     this.spannerConnection = spannerConnection;
@@ -986,18 +978,15 @@ public class ConnectionHandler implements Runnable {
             SQLState.ProtocolViolation);
     }
 
-    if (!Arrays.equals(secret, connectionToCancel.getSecret())) {
+    if (!MessageDigest.isEqual(secret, connectionToCancel.getSecret())) {
       logger.log(
           Level.WARNING,
           Logging.format(
               "CancelActiveStatement",
               () ->
                   MessageFormat.format(
-                      "User attempted to cancel a connection with the incorrect secret."
-                          + "Connection: {0}, Secret: {1}, Expected Secret: {2}",
-                      connectionId,
-                      Arrays.toString(secret),
-                      Arrays.toString(connectionToCancel.getSecret()))));
+                      "User attempted to cancel a connection with the incorrect secret. Connection: {0}",
+                      connectionId)));
       // Since the user does not accept a response, there is no need to except here: simply return.
       return false;
     }

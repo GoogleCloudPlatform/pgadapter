@@ -29,6 +29,9 @@ jobs:
       - name: Run Spring Data JPA Sample tests
         working-directory: ./samples/java/spring-data-jpa
         run: mvn test -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+      - name: Run Cloud Run Java Sample tests
+        working-directory: ./samples/java/cloud-run
+        run: mvn test -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
   go-samples:
     runs-on: ubuntu-26.04-arm
     steps:
@@ -53,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
       - run: python --version
       - name: Install pip
         run: python -m pip install --upgrade pip
@@ -72,10 +75,17 @@ jobs:
         run: |
           pip install -r requirements.txt
           python sample.py
+      # TODO: Update connectorx to Python 3.15 once connectorx publishes Python 3.15 wheels.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python --version
+      - name: Install pip (Python 3.14)
+        run: python -m pip install --upgrade pip
       - name: Run connectorx sample tests
         working-directory: ./samples/python/connectorx
         run: |
-          pip install -r requirements.txt
+          python -m pip install -r requirements.txt
           python connectorx_sample.py
   nodejs-samples:
     runs-on: ubuntu-26.04-arm

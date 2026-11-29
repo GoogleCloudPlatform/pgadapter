@@ -14,15 +14,12 @@
 
 package com.google.cloud.spanner.pgadapter.sample;
 
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.JUnit4;
+import org.junit.jupiter.api.Test;
 
-@RunWith(JUnit4.class)
 public class SampleApplicationTest {
 
   @Test
@@ -35,7 +32,7 @@ public class SampleApplicationTest {
       SampleApplication.main(new String[] {});
       String output = outArrayStream.toString();
       assertTrue(
-          output, output.contains("Found 51 concerts using a query with directed read options"));
+          output.contains("Found 51 concerts using a query with directed read options"), output);
     } finally {
       System.setOut(originalOut);
     }

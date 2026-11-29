@@ -22,15 +22,15 @@ class HistoryRowProducer extends AbstractRowProducer {
   private static final String TABLE = "history";
   private static final String COLUMNS =
       """
-    c_id,
-    d_id,
-    w_id,
-    h_d_id,
-    h_w_id,
-    h_date,
-    h_amount,
-    h_data
-    """;
+      c_id,
+      d_id,
+      w_id,
+      h_d_id,
+      h_w_id,
+      h_date,
+      h_amount,
+      h_data
+      """;
 
   HistoryRowProducer(DataLoadStatus status, long warehouseId, long districtId, long rowCount) {
     super(TABLE, COLUMNS, rowCount, status::incHistory);
