@@ -29,6 +29,9 @@ jobs:
       - name: Run Spring Data JPA Sample tests
         working-directory: ./samples/java/spring-data-jpa
         run: mvn test -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+      - name: Run Cloud Run Java Sample tests
+        working-directory: ./samples/java/cloud-run
+        run: mvn test -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
   go-samples:
     runs-on: ubuntu-26.04-arm
     steps:
