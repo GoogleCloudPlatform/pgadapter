@@ -58,15 +58,15 @@ class OrderRowProducer extends AbstractOrderedIdRowProducer {
   private static final String TABLE = "orders";
   private static final String COLUMNS =
       """
-    o_id,
-    d_id,
-    w_id,
-    c_id,
-    o_entry_d,
-    o_carrier_id,
-    o_ol_cnt,
-    o_all_local
-    """;
+      o_id,
+      d_id,
+      w_id,
+      c_id,
+      o_entry_d,
+      o_carrier_id,
+      o_ol_cnt,
+      o_all_local
+      """;
 
   private final ImmutableList<Long> customerIds;
 

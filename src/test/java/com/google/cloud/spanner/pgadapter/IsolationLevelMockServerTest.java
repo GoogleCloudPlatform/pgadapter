@@ -149,10 +149,8 @@ public class IsolationLevelMockServerTest extends AbstractMockServerTest {
   @Test
   public void testDefaultIsolationLevelInUrlOverridesDatabaseDefault() throws SQLException {
     try (Connection connection =
-            connectToRepeatableReadDatabase(
-                database ->
-                    createUrl(database)
-                        + "&options=-c%20default_transaction_isolation=serializable");
+            connectToRepeatableReadDatabase(database ->
+                createUrl(database) + "&options=-c%20default_transaction_isolation=serializable");
         java.sql.Statement stmt = connection.createStatement()) {
       assertEquals("serializable", show(stmt, "show default_transaction_isolation"));
 
@@ -210,10 +208,9 @@ public class IsolationLevelMockServerTest extends AbstractMockServerTest {
   public void testCheckSetRestoreIsolationLevelWithDatabaseDefault() throws SQLException {
     // Uses the default extended query mode of the PG JDBC driver, like Spring and HikariCP.
     try (Connection connection =
-        connectToRepeatableReadDatabase(
-            database ->
-                String.format(
-                    "jdbc:postgresql://localhost:%d/%s", pgServer.getLocalPort(), database))) {
+        connectToRepeatableReadDatabase(database ->
+            String.format(
+                "jdbc:postgresql://localhost:%d/%s", pgServer.getLocalPort(), database))) {
       int previousIsolationLevel = connection.getTransactionIsolation();
       assertEquals(Connection.TRANSACTION_REPEATABLE_READ, previousIsolationLevel);
 
@@ -375,9 +372,8 @@ public class IsolationLevelMockServerTest extends AbstractMockServerTest {
   @Test
   public void testDefaultIsolationLevelPropertyInUrlOverridesDatabaseDefault() throws SQLException {
     try (Connection connection =
-            connectToRepeatableReadDatabase(
-                database ->
-                    createUrl(database) + "&options=-c%20default_isolation_level=SERIALIZABLE");
+            connectToRepeatableReadDatabase(database ->
+                createUrl(database) + "&options=-c%20default_isolation_level=SERIALIZABLE");
         java.sql.Statement statement = connection.createStatement()) {
       assertEquals("serializable", show(statement, "show default_transaction_isolation"));
 
@@ -396,10 +392,9 @@ public class IsolationLevelMockServerTest extends AbstractMockServerTest {
   public void testDatabaseDefaultIsolationLevelInAutocommitDmlBatch() throws SQLException {
     // Uses the default extended query mode, as the simple mode sends each statement separately.
     try (Connection connection =
-            connectToRepeatableReadDatabase(
-                database ->
-                    String.format(
-                        "jdbc:postgresql://localhost:%d/%s", pgServer.getLocalPort(), database));
+            connectToRepeatableReadDatabase(database ->
+                String.format(
+                    "jdbc:postgresql://localhost:%d/%s", pgServer.getLocalPort(), database));
         java.sql.Statement statement = connection.createStatement()) {
       statement.addBatch(INSERT);
       statement.addBatch(INSERT);

@@ -47,23 +47,23 @@ public class DataLoadStatus {
   public void print(Duration runtime) {
     System.out.printf(
         """
-            \033[2J\033[1;1H
-                \rNum threads:    %d\t
-                \rDuration:       %s\t
-                \r
-                \rWarehouses:     %d/%d (%.2f%%) \t
-                \rDistricts:      %d/%d (%.2f%%) \t
-                \rItems:          %d/%d (%.2f%%) \t
-                \rCustomers:      %d/%d (%.2f%%) \t
-                \rStock:          %d/%d (%.2f%%) \t
-                \rOrders:         %d/%d (%.2f%%) \t
-                \rHistory:        %d/%d (%.2f%%) \t
-                \rOrder lines:    %d/%d (%.2f%%) \t
-                \rNew orders:     %d/%d (%.2f%%) \t
+        \033[2J\033[1;1H
+            \rNum threads:    %d\t
+            \rDuration:       %s\t
+            \r
+            \rWarehouses:     %d/%d (%.2f%%) \t
+            \rDistricts:      %d/%d (%.2f%%) \t
+            \rItems:          %d/%d (%.2f%%) \t
+            \rCustomers:      %d/%d (%.2f%%) \t
+            \rStock:          %d/%d (%.2f%%) \t
+            \rOrders:         %d/%d (%.2f%%) \t
+            \rHistory:        %d/%d (%.2f%%) \t
+            \rOrder lines:    %d/%d (%.2f%%) \t
+            \rNew orders:     %d/%d (%.2f%%) \t
 
-                \r
-                \rTotal:          %d/%d (%.2f%%) \t
-                """,
+            \r
+            \rTotal:          %d/%d (%.2f%%) \t
+        """,
         tpccConfiguration.getLoadDataThreads(),
         runtime,
         warehouse.get(),
