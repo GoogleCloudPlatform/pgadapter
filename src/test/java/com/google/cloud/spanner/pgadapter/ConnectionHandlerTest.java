@@ -22,11 +22,13 @@ import static com.google.cloud.spanner.pgadapter.ProxyServer.CONNECTION_HANDLERS
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -52,9 +54,13 @@ import com.google.cloud.spanner.pgadapter.error.Severity;
 import com.google.cloud.spanner.pgadapter.metadata.ConnectionMetadata;
 import com.google.cloud.spanner.pgadapter.metadata.OptionsMetadata;
 import com.google.cloud.spanner.pgadapter.metadata.OptionsMetadata.SslMode;
+import com.google.cloud.spanner.pgadapter.statements.BackendConnection;
+import com.google.cloud.spanner.pgadapter.statements.CopyStatement;
+import com.google.cloud.spanner.pgadapter.statements.ExtendedQueryProtocolHandler;
 import com.google.cloud.spanner.pgadapter.statements.IntermediatePortalStatement;
 import com.google.cloud.spanner.pgadapter.statements.IntermediatePreparedStatement;
 import com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.WellKnownClient;
+import com.google.cloud.spanner.pgadapter.utils.MutationWriter;
 import com.google.cloud.spanner.pgadapter.wireprotocol.ParseMessage;
 import com.google.cloud.spanner.pgadapter.wireprotocol.StartupMessage;
 import com.google.cloud.spanner.pgadapter.wireprotocol.WireMessage;
@@ -71,11 +77,21 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.SocketException;
+import java.text.MessageFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import javax.net.ssl.SSLException;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -317,6 +333,283 @@ public class ConnectionHandlerTest {
     assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
   }
 
+  private void verifyUnexpectedDisconnectInCopyInMode(Exception disconnectException)
+      throws Exception {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    DataOutputStream dataOutputStream = new DataOutputStream(new ByteArrayOutputStream());
+    ConnectionMetadata connectionMetadata = mock(ConnectionMetadata.class);
+    when(connectionMetadata.getOutputStream()).thenReturn(dataOutputStream);
+    WireMessage message = mock(WireMessage.class);
+    when(server.recordMessage(message)).thenReturn(message);
+    doThrow(disconnectException).when(message).send();
+
+    ConnectionHandler connection =
+        new ConnectionHandler(server, socket) {
+          @Override
+          public ConnectionMetadata getConnectionMetadata() {
+            return connectionMetadata;
+          }
+        };
+    connection.setThread(mock(Thread.class));
+    connection.setMessageState(message);
+    connection.setStatus(ConnectionStatus.COPY_IN);
+    CopyStatement copyStatement = mock(CopyStatement.class);
+    MutationWriter mutationWriter = mock(MutationWriter.class);
+    when(copyStatement.getMutationWriter()).thenReturn(mutationWriter);
+    connection.setActiveCopyStatement(copyStatement);
+
+    connection.handleMessages();
+
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+    verify(mutationWriter).rollback();
+    verify(copyStatement).handleExecutionException(any(PGException.class));
+  }
+
+  @Test
+  public void testHandleMessages_EOFException_InCopyInMode() throws Exception {
+    verifyUnexpectedDisconnectInCopyInMode(new EOFException("eof test exception"));
+  }
+
+  @Test
+  public void testHandleMessages_EOFException_InCopyInMode_NullCopyStatement() throws Exception {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    DataOutputStream dataOutputStream = new DataOutputStream(new ByteArrayOutputStream());
+    ConnectionMetadata connectionMetadata = mock(ConnectionMetadata.class);
+    when(connectionMetadata.getOutputStream()).thenReturn(dataOutputStream);
+    WireMessage message = mock(WireMessage.class);
+    when(server.recordMessage(message)).thenReturn(message);
+    doThrow(new EOFException("eof test exception")).when(message).send();
+
+    ConnectionHandler connection =
+        new ConnectionHandler(server, socket) {
+          @Override
+          public ConnectionMetadata getConnectionMetadata() {
+            return connectionMetadata;
+          }
+        };
+    connection.setThread(mock(Thread.class));
+    connection.setMessageState(message);
+    connection.setStatus(ConnectionStatus.COPY_IN);
+    connection.setActiveCopyStatement(null);
+
+    connection.handleMessages();
+
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+  }
+
+  @Test
+  public void testHandleMessages_SocketException_InCopyInMode() throws Exception {
+    verifyUnexpectedDisconnectInCopyInMode(new SocketException("Connection reset"));
+  }
+
+  @Test
+  public void testHandleMessages_SSLException_InCopyInMode() throws Exception {
+    verifyUnexpectedDisconnectInCopyInMode(new SSLException("Connection reset by peer"));
+  }
+
+  @Test
+  public void testHandleMessages_GenericIOException_InCopyInMode() throws Exception {
+    verifyUnexpectedDisconnectInCopyInMode(new IOException("Broken pipe"));
+  }
+
+  @Test
+  public void testHandleUnexpectedDisconnect_RollbackThrows_StillTerminates() throws Exception {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    DataOutputStream dataOutputStream = new DataOutputStream(new ByteArrayOutputStream());
+    ConnectionMetadata connectionMetadata = mock(ConnectionMetadata.class);
+    when(connectionMetadata.getOutputStream()).thenReturn(dataOutputStream);
+    WireMessage message = mock(WireMessage.class);
+    when(server.recordMessage(message)).thenReturn(message);
+    doThrow(new EOFException("disconnect")).when(message).send();
+
+    ConnectionHandler connection =
+        new ConnectionHandler(server, socket) {
+          @Override
+          public ConnectionMetadata getConnectionMetadata() {
+            return connectionMetadata;
+          }
+        };
+    connection.setThread(mock(Thread.class));
+    connection.setMessageState(message);
+    connection.setStatus(ConnectionStatus.COPY_IN);
+    CopyStatement copyStatement = mock(CopyStatement.class);
+    MutationWriter mutationWriter = mock(MutationWriter.class);
+    doThrow(new RuntimeException("rollback failed")).when(mutationWriter).rollback();
+    when(copyStatement.getMutationWriter()).thenReturn(mutationWriter);
+    connection.setActiveCopyStatement(copyStatement);
+
+    connection.handleMessages();
+
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+    verify(mutationWriter).rollback();
+    verify(copyStatement).handleExecutionException(any(PGException.class));
+  }
+
+  @Test
+  public void testHandleUnexpectedDisconnect_HandleExecutionExceptionThrows_StillTerminates()
+      throws Exception {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    DataOutputStream dataOutputStream = new DataOutputStream(new ByteArrayOutputStream());
+    ConnectionMetadata connectionMetadata = mock(ConnectionMetadata.class);
+    when(connectionMetadata.getOutputStream()).thenReturn(dataOutputStream);
+    WireMessage message = mock(WireMessage.class);
+    when(server.recordMessage(message)).thenReturn(message);
+    doThrow(new EOFException("disconnect")).when(message).send();
+
+    ConnectionHandler connection =
+        new ConnectionHandler(server, socket) {
+          @Override
+          public ConnectionMetadata getConnectionMetadata() {
+            return connectionMetadata;
+          }
+        };
+    connection.setThread(mock(Thread.class));
+    connection.setMessageState(message);
+    connection.setStatus(ConnectionStatus.COPY_IN);
+    CopyStatement copyStatement = mock(CopyStatement.class);
+    MutationWriter mutationWriter = mock(MutationWriter.class);
+    when(copyStatement.getMutationWriter()).thenReturn(mutationWriter);
+    doThrow(new RuntimeException("handleExecutionException failed"))
+        .when(copyStatement)
+        .handleExecutionException(any(PGException.class));
+    connection.setActiveCopyStatement(copyStatement);
+
+    connection.handleMessages();
+
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+    verify(mutationWriter).rollback();
+    verify(copyStatement).handleExecutionException(any(PGException.class));
+  }
+
+  @Test
+  public void testHandleMessages_IOException_NotInCopyInMode() throws Exception {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    DataOutputStream dataOutputStream = new DataOutputStream(new ByteArrayOutputStream());
+    ConnectionMetadata connectionMetadata = mock(ConnectionMetadata.class);
+    when(connectionMetadata.getOutputStream()).thenReturn(dataOutputStream);
+    WireMessage message = mock(WireMessage.class);
+    when(server.recordMessage(message)).thenReturn(message);
+    doThrow(new IOException("simulated read error")).when(message).send();
+
+    ConnectionHandler connection =
+        new ConnectionHandler(server, socket) {
+          @Override
+          public ConnectionMetadata getConnectionMetadata() {
+            return connectionMetadata;
+          }
+        };
+    connection.setThread(mock(Thread.class));
+    connection.setMessageState(message);
+    connection.setStatus(ConnectionStatus.AUTHENTICATED);
+
+    connection.handleMessages();
+
+    // When not in COPY_IN mode, a general IOException delegates to handleError and does not
+    // terminate.
+    assertEquals(ConnectionStatus.AUTHENTICATED, connection.getStatus());
+  }
+
+  @Test
+  public void testHandleMessages_SocketException_NotInCopyInMode() throws Exception {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    DataOutputStream dataOutputStream = new DataOutputStream(new ByteArrayOutputStream());
+    ConnectionMetadata connectionMetadata = mock(ConnectionMetadata.class);
+    when(connectionMetadata.getOutputStream()).thenReturn(dataOutputStream);
+    WireMessage message = mock(WireMessage.class);
+    when(server.recordMessage(message)).thenReturn(message);
+    doThrow(new SocketException("Connection reset")).when(message).send();
+
+    ConnectionHandler connection =
+        new ConnectionHandler(server, socket) {
+          @Override
+          public ConnectionMetadata getConnectionMetadata() {
+            return connectionMetadata;
+          }
+        };
+    connection.setThread(mock(Thread.class));
+    connection.setMessageState(message);
+    connection.setStatus(ConnectionStatus.AUTHENTICATED);
+
+    connection.handleMessages();
+
+    // SocketException indicates broken TCP connection, terminating immediately without sending
+    // error responses to broken socket.
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+  }
+
+  @Test
+  public void testHandleTerminate_SpannerExceptionDoesNotPreventTerminatedStatus() {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    Connection spannerConnection = mock(Connection.class);
+    doThrow(new RuntimeException("spanner close failed")).when(spannerConnection).close();
+    ConnectionHandler connection = new ConnectionHandler(server, socket, spannerConnection);
+    CONNECTION_HANDLERS.put(connection.getConnectionId(), connection);
+
+    connection.handleTerminate();
+
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+    assertFalse(CONNECTION_HANDLERS.containsKey(connection.getConnectionId()));
+  }
+
+  @Test
+  public void testSetStatus_CannotOverwriteTerminatedStatus() {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    Connection spannerConnection = mock(Connection.class);
+    ConnectionHandler connection = new ConnectionHandler(server, socket, spannerConnection);
+
+    connection.setStatus(ConnectionStatus.AUTHENTICATED);
+    assertEquals(ConnectionStatus.AUTHENTICATED, connection.getStatus());
+
+    connection.setStatus(ConnectionStatus.TERMINATED);
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+
+    // Once TERMINATED, it cannot be changed back to any other status.
+    connection.setStatus(ConnectionStatus.AUTHENTICATED);
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+    connection.setStatus(ConnectionStatus.COPY_IN);
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+  }
+
+  @Test
+  public void
+      testHandleTerminate_BackendConnectionExceptionDoesNotPreventClosingSpannerConnection() {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    Connection spannerConnection = mock(Connection.class);
+    BackendConnection backendConnection = mock(BackendConnection.class);
+    doThrow(new RuntimeException("backend close failed")).when(backendConnection).close();
+
+    ConnectionHandler connection = new ConnectionHandler(server, socket, spannerConnection);
+    ExtendedQueryProtocolHandler handler =
+        new ExtendedQueryProtocolHandler(connection, backendConnection);
+    connection.setExtendedQueryProtocolHandler(handler);
+    CONNECTION_HANDLERS.put(connection.getConnectionId(), connection);
+
+    connection.handleTerminate();
+
+    verify(backendConnection).close();
+    verify(spannerConnection).close();
+    assertEquals(ConnectionStatus.TERMINATED, connection.getStatus());
+    assertFalse(CONNECTION_HANDLERS.containsKey(connection.getConnectionId()));
+  }
+
   @Test
   public void testCancelActiveStatement() {
     ProxyServer server = mock(ProxyServer.class);
@@ -357,6 +650,76 @@ public class ConnectionHandlerTest {
           connectionHandler.cancelActiveStatement(
               connectionHandlerToCancel.getConnectionId(), connectionHandlerToCancel.getSecret()));
     } finally {
+      CONNECTION_HANDLERS.remove(connectionHandlerToCancel.getConnectionId());
+    }
+  }
+
+  @Test
+  public void testCancelActiveStatementDoesNotLogSecrets() {
+    ProxyServer server = mock(ProxyServer.class);
+    Socket socket = mock(Socket.class);
+    when(socket.getInetAddress()).thenReturn(InetAddress.getLoopbackAddress());
+    Connection spannerConnection = mock(Connection.class);
+
+    ConnectionHandler connectionHandler =
+        new ConnectionHandler(server, socket, mock(Connection.class));
+    ConnectionHandler connectionHandlerToCancel =
+        new ConnectionHandler(server, socket, spannerConnection);
+    connectionHandlerToCancel.setThread(mock(Thread.class));
+    connectionHandlerToCancel.setProtocolVersionProperties(
+        StartupMessage.PROTOCOL_VERSION_3_0_IDENTIFIER);
+
+    Logger connectionHandlerLogger = Logger.getLogger(ConnectionHandler.class.getName());
+    Level previousLevel = connectionHandlerLogger.getLevel();
+    boolean previousUseParentHandlers = connectionHandlerLogger.getUseParentHandlers();
+    List<LogRecord> logRecords = new ArrayList<>();
+    Handler testHandler =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            logRecords.add(record);
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    try {
+      CONNECTION_HANDLERS.put(
+          connectionHandlerToCancel.getConnectionId(), connectionHandlerToCancel);
+      connectionHandlerLogger.setUseParentHandlers(false);
+      connectionHandlerLogger.addHandler(testHandler);
+      connectionHandlerLogger.setLevel(Level.WARNING);
+      byte[] wrongSecret = new byte[] {11, 22, 33, 44};
+      if (Arrays.equals(wrongSecret, connectionHandlerToCancel.getSecret())) {
+        wrongSecret[0]++;
+      }
+      assertFalse(
+          connectionHandler.cancelActiveStatement(
+              connectionHandlerToCancel.getConnectionId(), wrongSecret));
+
+      String expectedSecretString = Arrays.toString(connectionHandlerToCancel.getSecret());
+      String attemptedSecretString = Arrays.toString(wrongSecret);
+      String formattedConnectionId =
+          MessageFormat.format("{0}", connectionHandlerToCancel.getConnectionId());
+      String targetMessage = null;
+      for (LogRecord record : logRecords) {
+        if (record.getLevel() == Level.WARNING) {
+          String message = record.getMessage();
+          assertFalse(message.contains(expectedSecretString));
+          assertFalse(message.contains(attemptedSecretString));
+          if (message.contains("Connection: " + formattedConnectionId)) {
+            targetMessage = message;
+          }
+        }
+      }
+      assertNotNull(targetMessage);
+    } finally {
+      connectionHandlerLogger.removeHandler(testHandler);
+      connectionHandlerLogger.setLevel(previousLevel);
+      connectionHandlerLogger.setUseParentHandlers(previousUseParentHandlers);
       CONNECTION_HANDLERS.remove(connectionHandlerToCancel.getConnectionId());
     }
   }
@@ -814,6 +1177,137 @@ public class ConnectionHandlerTest {
             options,
             buildProperties(ImmutableMap.of()),
             ImmutableMap.of("options", "-c invalid_option=some-value -c numChannels=2")));
+
+    // Security: Disallowed connection properties (endpoint, credentials, providers, etc.) are
+    // ignored.
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;numChannels=2;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of(
+                "options",
+                "-c endpoint=attacker.com:443 -c credentialsProvider=com.example.Evil -c credentials=/path/to/key.json -c universeDomain=attacker.com -c usePlainText=true -c channelProvider=com.example.ChannelProvider -c grpc_interceptor_provider=com.example.Evil -c connection_state_type=TRANSACTIONAL -c numChannels=2")));
+
+    // Safe options specified in options are preserved.
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;optimizerVersion=1;autoPartitionMode=true;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c optimizerVersion=1 -c autoPartitionMode=true")));
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;optimizerVersion=2;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c optimizerVersion=2")));
+
+    // Security: Delimiter injection in allowed property value is rejected.
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c numChannels=2;endpoint=attacker.com:443")));
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c numChannels=2?endpoint=attacker.com:443")));
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c numChannels=2%3Bendpoint=attacker.com:443")));
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c numChannels=2\nendpoint=attacker.com:443")));
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c numChannels=2\rendpoint=attacker.com:443")));
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c numChannels=2\0endpoint=attacker.com:443")));
+
+    // Security: Invalid property value conversion is rejected.
+    assertEquals(
+        "cloudspanner:/projects/my-project/instances/my-instance/databases/my-database;userAgent=pg-adapter;dialect=postgresql",
+        buildConnectionURL(
+            "projects/my-project/instances/my-instance/databases/my-database",
+            options,
+            buildProperties(ImmutableMap.of()),
+            ImmutableMap.of("options", "-c minSessions=-1")));
+
+    // Security: Null or delimiter/percent-containing property values are rejected.
+    assertFalse(
+        ConnectionHandler.isValidStartupPropertyValue(
+            ConnectionHandler.SUPPORTED_STARTUP_CONNECTION_PROPERTIES.get("numchannels"), null));
+    assertFalse(
+        ConnectionHandler.isValidStartupPropertyValue(
+            ConnectionHandler.SUPPORTED_STARTUP_CONNECTION_PROPERTIES.get("numchannels"),
+            "2%3Bendpoint=foo"));
+
+    // All disallowed startup connection property names must be rejected.
+    for (String disallowedProperty :
+        ConnectionHandler.DISALLOWED_STARTUP_CONNECTION_PROPERTY_NAMES) {
+      assertTrue(
+          "Expected " + disallowedProperty + " to be disallowed",
+          ConnectionHandler.isDisallowedConnectionProperty(disallowedProperty));
+      assertFalse(
+          "Expected " + disallowedProperty + " to not be valid",
+          ConnectionHandler.isValidConnectionProperty(disallowedProperty));
+      assertFalse(
+          "Expected " + disallowedProperty + " not in SUPPORTED_STARTUP_CONNECTION_PROPERTIES",
+          ConnectionHandler.SUPPORTED_STARTUP_CONNECTION_PROPERTIES.containsKey(
+              disallowedProperty.toLowerCase(Locale.ENGLISH)));
+    }
+
+    // Verify both underscored and non-underscored variants of sensitive properties are rejected.
+    assertFalse(ConnectionHandler.isValidConnectionProperty("grpc_interceptor_provider"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("grpcinterceptorprovider"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("connection_state_type"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("connectionstatetype"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("channel_provider"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("channelprovider"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("credentials_provider"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("credentialsprovider"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("universe_domain"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("universedomain"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("use_plain_text"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("useplaintext"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("host"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("credentialsUrl"));
+    assertFalse(ConnectionHandler.isValidConnectionProperty("credentials_url"));
+
+    // Verify safe properties (both camelCase and snake_case) are allowed.
+    assertTrue(ConnectionHandler.isValidConnectionProperty("numChannels"));
+    assertTrue(ConnectionHandler.isValidConnectionProperty("optimizerVersion"));
+    assertTrue(ConnectionHandler.isValidConnectionProperty("default_isolation_level"));
+    assertTrue(ConnectionHandler.isValidConnectionProperty("savepoint_support"));
+
+    assertFalse(ConnectionHandler.isValidConnectionProperty(""));
+    assertFalse(ConnectionHandler.isValidConnectionProperty(null));
   }
 
   @Test

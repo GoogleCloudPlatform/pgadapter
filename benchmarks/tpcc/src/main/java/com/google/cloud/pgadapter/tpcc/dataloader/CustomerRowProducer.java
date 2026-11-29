@@ -24,28 +24,28 @@ class CustomerRowProducer extends AbstractRowProducer {
   private static final String TABLE = "customer";
   private static final String COLUMNS =
       """
-    c_id,
-    d_id,
-    w_id,
-    c_first,
-    c_middle,
-    c_last,
-    c_street_1,
-    c_street_2,
-    c_city,
-    c_state,
-    c_zip,
-    c_phone,
-    c_since,
-    c_credit,
-    c_credit_lim,
-    c_discount,
-    c_balance,
-    c_ytd_payment,
-    c_payment_cnt,
-    c_delivery_cnt,
-    c_data
-    """;
+      c_id,
+      d_id,
+      w_id,
+      c_first,
+      c_middle,
+      c_last,
+      c_street_1,
+      c_street_2,
+      c_city,
+      c_state,
+      c_zip,
+      c_phone,
+      c_since,
+      c_credit,
+      c_credit_lim,
+      c_discount,
+      c_balance,
+      c_ytd_payment,
+      c_payment_cnt,
+      c_delivery_cnt,
+      c_data
+      """;
 
   CustomerRowProducer(DataLoadStatus status, long warehouseId, long districtId, long rowCount) {
     super(TABLE, COLUMNS, rowCount, status::incCustomer);

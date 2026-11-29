@@ -40,6 +40,7 @@ import com.google.cloud.spanner.connection.AbstractStatementParser.StatementType
 import com.google.cloud.spanner.connection.Connection;
 import com.google.cloud.spanner.connection.ConnectionOptions;
 import com.google.cloud.spanner.connection.ConnectionProperties;
+import com.google.cloud.spanner.connection.ConnectionProperty;
 import com.google.cloud.spanner.connection.PGAdapterConnectionOptionsHelper;
 import com.google.cloud.spanner.connection.SavepointSupport;
 import com.google.cloud.spanner.pgadapter.error.PGException;
@@ -70,22 +71,23 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.spanner.admin.database.v1.InstanceName;
 import com.google.spanner.v1.DatabaseName;
-import com.google.spanner.v1.TransactionOptions.IsolationLevel;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.net.Socket;
 import java.net.SocketException;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.text.MessageFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -101,6 +103,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.annotation.Nullable;
+import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
@@ -156,7 +159,7 @@ public class ConnectionHandler implements Runnable {
   private final LinkedList<ParseMessage> skippedAutoDetectParseMessages = new LinkedList<>();
 
   private ExtendedQueryProtocolHandler extendedQueryProtocolHandler;
-  private CopyStatement activeCopyStatement;
+  private volatile CopyStatement activeCopyStatement;
 
   ConnectionHandler(ProxyServer server, Socket socket) {
     this(server, socket, null);
@@ -273,13 +276,6 @@ public class ConnectionHandler implements Runnable {
       spannerConnection.close();
       throw e;
     }
-    // Override the 'unspecified' isolation level to prevent errors in drivers that query this
-    // setting at startup, and expect one of the supported PostgreSQL isolation levels.
-    // TODO: Once supported: Query the database for the default isolation level.
-    if (spannerConnection.getDefaultIsolationLevel()
-        == IsolationLevel.ISOLATION_LEVEL_UNSPECIFIED) {
-      spannerConnection.setDefaultIsolationLevel(IsolationLevel.SERIALIZABLE);
-    }
     spannerConnection.setSavepointSupport(SavepointSupport.ENABLED);
     this.spannerConnection = spannerConnection;
     this.databaseId = connectionOptions.getDatabaseId();
@@ -345,9 +341,77 @@ public class ConnectionHandler implements Runnable {
     return result.toString();
   }
 
+  @VisibleForTesting
+  static final ImmutableSet<String> DISALLOWED_STARTUP_CONNECTION_PROPERTY_NAMES =
+      ImmutableSet.of(
+          "endpoint",
+          "universedomain",
+          "universe_domain",
+          "isexperimentalhost",
+          "is_experimental_host",
+          "autoconfigemulator",
+          "auto_config_emulator",
+          "useplaintext",
+          "use_plain_text",
+          "credentials",
+          "encodedcredentials",
+          "encoded_credentials",
+          "oauthtoken",
+          "oauth_token",
+          "credentialsprovider",
+          "credentials_provider",
+          "clientcertificate",
+          "client_certificate",
+          "clientkey",
+          "client_key",
+          "cacertificate",
+          "ca_certificate",
+          "channelprovider",
+          "channel_provider",
+          "grpcinterceptorprovider",
+          "grpc_interceptor_provider",
+          "dialect",
+          "connectionstatetype",
+          "connection_state_type",
+          "type",
+          "useragent",
+          "user_agent",
+          "lenient",
+          "username",
+          "password",
+          "host",
+          "credentialsurl",
+          "credentials_url");
+
+  static boolean isDisallowedConnectionProperty(String name) {
+    if (Strings.isNullOrEmpty(name)) {
+      return true;
+    }
+    String lower = name.toLowerCase(Locale.ENGLISH);
+    String stripped = lower.replace("_", "").replace("-", "");
+    return DISALLOWED_STARTUP_CONNECTION_PROPERTY_NAMES.contains(lower)
+        || DISALLOWED_STARTUP_CONNECTION_PROPERTY_NAMES.contains(stripped);
+  }
+
+  static final ImmutableMap<String, ConnectionProperty<?>> SUPPORTED_STARTUP_CONNECTION_PROPERTIES =
+      initSupportedStartupConnectionProperties();
+
+  private static ImmutableMap<String, ConnectionProperty<?>>
+      initSupportedStartupConnectionProperties() {
+    ImmutableMap.Builder<String, ConnectionProperty<?>> builder = ImmutableMap.builder();
+    for (ConnectionProperty<?> property : ConnectionProperties.VALID_CONNECTION_PROPERTIES) {
+      if (!isDisallowedConnectionProperty(property.getKey())) {
+        builder.put(property.getKey().toLowerCase(Locale.ENGLISH), property);
+      }
+    }
+    return builder.build();
+  }
+
   /**
    * Adds parameters to the connection URL that have been added as 'options=-c ...' to the
-   * PostgreSQL connection string.
+   * PostgreSQL connection string. Disallowed startup connection properties (such as network
+   * endpoints, credentials, or class loaders) are ignored to prevent credential exfiltration,
+   * arbitrary class instantiation, or security configuration tampering.
    */
   static String appendStartupParametersToUrl(String url, Map<String, String> startupParameters) {
     if (startupParameters == null || startupParameters.isEmpty()) {
@@ -356,27 +420,75 @@ public class ConnectionHandler implements Runnable {
     StringBuilder result = new StringBuilder(url);
     for (Map.Entry<String, String> entry : startupParameters.entrySet()) {
       if ("options".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
-        String[] commands = entry.getValue().split("-c[\\s+]+");
-        for (String command : commands) {
-          String[] keyValue = command.split("=", 2);
-          if (keyValue.length == 2
-              && isValidConnectionProperty(keyValue[0])
-              && keyValue[1] != null) {
-            result.append(";").append(keyValue[0]).append("=").append(keyValue[1].trim());
-          }
-        }
+        appendOptionsToUrl(result, entry.getValue());
       }
     }
     return result.toString();
+  }
+
+  private static void appendOptionsToUrl(StringBuilder result, String options) {
+    String[] commands = options.split("-c[\\s+]+");
+    for (String command : commands) {
+      appendOptionCommandToUrl(result, command);
+    }
+  }
+
+  private static void appendOptionCommandToUrl(StringBuilder result, String command) {
+    String[] keyValue = command.split("=", 2);
+    if (keyValue.length == 2 && keyValue[0] != null && keyValue[1] != null) {
+      String propertyKey = keyValue[0].trim();
+      String propertyValue = keyValue[1].trim();
+      appendStartupPropertyIfValid(result, propertyKey, propertyValue);
+    }
+  }
+
+  private static void appendStartupPropertyIfValid(
+      StringBuilder result, String propertyKey, String propertyValue) {
+    if (isDisallowedConnectionProperty(propertyKey)) {
+      logger.log(
+          Level.WARNING,
+          () ->
+              String.format(
+                  "Ignoring disallowed Spanner connection property in startup options: %s",
+                  propertyKey));
+      return;
+    }
+    ConnectionProperty<?> property =
+        SUPPORTED_STARTUP_CONNECTION_PROPERTIES.get(propertyKey.toLowerCase(Locale.ENGLISH));
+    if (property == null) {
+      return;
+    }
+    if (isValidStartupPropertyValue(property, propertyValue)) {
+      result.append(";").append(propertyKey).append("=").append(propertyValue);
+    } else {
+      logger.log(
+          Level.WARNING,
+          () ->
+              String.format(
+                  "Ignoring invalid value for Spanner connection property '%s' in startup options",
+                  propertyKey));
+    }
   }
 
   static boolean isValidConnectionProperty(String name) {
     if (Strings.isNullOrEmpty(name)) {
       return false;
     }
-    String key = name.toLowerCase();
-    return ConnectionProperties.VALID_CONNECTION_PROPERTIES.stream()
-        .anyMatch(property -> property.getKey().equals(key));
+    return !isDisallowedConnectionProperty(name)
+        && SUPPORTED_STARTUP_CONNECTION_PROPERTIES.containsKey(name.toLowerCase(Locale.ENGLISH));
+  }
+
+  static boolean isValidStartupPropertyValue(ConnectionProperty<?> property, String value) {
+    if (value == null
+        || value.indexOf(';') >= 0
+        || value.indexOf('?') >= 0
+        || value.indexOf('%') >= 0
+        || value.indexOf('\n') >= 0
+        || value.indexOf('\r') >= 0
+        || value.indexOf('\0') >= 0) {
+      return false;
+    }
+    return PGAdapterConnectionOptionsHelper.isValidPropertyValue(property, value);
   }
 
   /**
@@ -446,10 +558,17 @@ public class ConnectionHandler implements Runnable {
 
       try {
         this.message = this.server.recordMessage(BootstrapMessage.create(this));
-      } catch (EOFException ignore) {
+      } catch (EOFException | SocketException | SSLException ignore) {
         // Just ignore the connection and close it if the client never sends us a valid startup
-        // message. This also prevents probers that just check for an open TCP port to cause errors
-        // to be logged.
+        // message or disconnects abruptly. This also prevents probers that just check for an open
+        // TCP port to cause errors to be logged.
+        return result;
+      } catch (PGException exception) {
+        this.handleError(exception);
+        // We return TERMINATED here instead of re-throwing because handleError() has already
+        // logged the exception and transmitted the ErrorResponse and TerminateResponse to the
+        // client. Re-throwing would cause the outer catch block to log the exact same exception
+        // a second time.
         return result;
       } catch (Exception exception) {
         this.handleError(
@@ -457,7 +576,8 @@ public class ConnectionHandler implements Runnable {
                 .setSeverity(Severity.FATAL)
                 .setSQLState(SQLState.InternalError)
                 .build());
-        throw exception;
+        // Return TERMINATED for the same reason: handleError() has already logged and responded.
+        return result;
       }
       try {
         if (!ssl
@@ -479,7 +599,7 @@ public class ConnectionHandler implements Runnable {
           try {
             message.nextHandler();
             message.send();
-          } catch (EOFException eofException) {
+          } catch (EOFException | SocketException | SSLException disconnectException) {
             // This indicates that the frontend terminated the connection before we got
             // authenticated. This is in most cases an indication that the frontend killed the
             // connection after having requested SSL and gotten an SSL denied message.
@@ -585,28 +705,58 @@ public class ConnectionHandler implements Runnable {
       if (this.status != ConnectionStatus.COPY_IN) {
         terminate();
       }
-    } catch (EOFException eofException) {
-      // Handle an EOFException as a normal connection termination. The TCP connection can break
-      // without the server receiving a Terminate (X) message if for example the application does
-      // not try-catch all exceptions.
-      // We only terminate the connection if we are not in COPY_IN mode. In COPY_IN mode, this
-      // exception will cause the connection to leave COPY_IN mode, and return to normal operation.
-      if (this.status != ConnectionStatus.COPY_IN) {
-        terminate();
+    } catch (EOFException | SocketException | SSLException disconnectException) {
+      // Handle an unexpected disconnect (EOF, socket reset, or TLS disconnect) as a normal
+      // connection termination. The TCP connection can break without the server receiving a
+      // Terminate (X) message.
+      handleUnexpectedDisconnect(disconnectException);
+    } catch (IOException ioException) {
+      if (this.status == ConnectionStatus.COPY_IN) {
+        handleUnexpectedDisconnect(ioException);
       } else {
-        handleFatalException(eofException);
-      }
-    } catch (SocketException socketException) {
-      // Handle a SocketException when the socket has been closed as a normal connection
-      // termination. The TCP connection can break without the server receiving a Terminate (X)
-      // message if for example the application does not try-catch all exceptions.
-      if (socket.isClosed()) {
-        terminate();
-      } else {
-        this.handleError(PGExceptionFactory.toPGException(socketException));
+        this.handleError(PGExceptionFactory.toPGException(ioException));
       }
     } catch (Exception exception) {
       this.handleError(PGExceptionFactory.toPGException(exception));
+    }
+  }
+
+  private void handleUnexpectedDisconnect(Exception disconnectException) {
+    try {
+      CopyStatement copyStatement = this.activeCopyStatement;
+      if (this.status == ConnectionStatus.COPY_IN && copyStatement != null) {
+        try {
+          if (copyStatement.getMutationWriter() != null) {
+            copyStatement.getMutationWriter().rollback();
+          }
+        } catch (Exception exception) {
+          logger.log(
+              Level.WARNING,
+              exception,
+              () ->
+                  String.format(
+                      "Failed to rollback mutation writer for connection %d: %s",
+                      this.connectionId, exception.getMessage()));
+        }
+        try {
+          copyStatement.handleExecutionException(
+              PGException.newBuilder("Connection terminated unexpectedly")
+                  .setSeverity(Severity.FATAL)
+                  .setSQLState(SQLState.ConnectionFailure)
+                  .setCause(disconnectException)
+                  .build());
+        } catch (Exception exception) {
+          logger.log(
+              Level.WARNING,
+              exception,
+              () ->
+                  String.format(
+                      "Failed to handle execution exception for connection %d: %s",
+                      this.connectionId, exception.getMessage()));
+        }
+      }
+    } finally {
+      terminate();
     }
   }
 
@@ -621,18 +771,61 @@ public class ConnectionHandler implements Runnable {
   /** Called when a Terminate message is received. This closes this {@link ConnectionHandler}. */
   public void handleTerminate() {
     synchronized (this) {
-      if (this.extendedQueryProtocolHandler != null
-          && this.extendedQueryProtocolHandler.getBackendConnection() != null) {
-        this.extendedQueryProtocolHandler.getBackendConnection().close();
+      try {
+        if (this.extendedQueryProtocolHandler != null
+            && this.extendedQueryProtocolHandler.getBackendConnection() != null) {
+          try {
+            this.extendedQueryProtocolHandler.getBackendConnection().close();
+          } catch (Exception exception) {
+            logger.log(
+                Level.WARNING,
+                exception,
+                () ->
+                    String.format(
+                        "Exception while closing backend connection during termination for connection %d: %s",
+                        this.connectionId, exception));
+          }
+        }
+        try {
+          closeAllPortals();
+        } catch (Exception exception) {
+          logger.log(
+              Level.WARNING,
+              exception,
+              () ->
+                  String.format(
+                      "Exception while closing portals during termination for connection %d: %s",
+                      this.connectionId, exception));
+        }
+        try {
+          closeAllStatements();
+        } catch (Exception exception) {
+          logger.log(
+              Level.WARNING,
+              exception,
+              () ->
+                  String.format(
+                      "Exception while closing statements during termination for connection %d: %s",
+                      this.connectionId, exception));
+        }
+        this.inFlightAutoDescribedStatements.clear();
+        if (this.spannerConnection != null) {
+          try {
+            this.spannerConnection.close();
+          } catch (Exception exception) {
+            logger.log(
+                Level.WARNING,
+                exception,
+                () ->
+                    String.format(
+                        "Exception while closing Spanner connection during termination for connection %d: %s",
+                        this.connectionId, exception));
+          }
+        }
+      } finally {
+        this.status = ConnectionStatus.TERMINATED;
+        CONNECTION_HANDLERS.remove(this.connectionId);
       }
-      closeAllPortals();
-      closeAllStatements();
-      this.inFlightAutoDescribedStatements.clear();
-      if (this.spannerConnection != null) {
-        this.spannerConnection.close();
-      }
-      this.status = ConnectionStatus.TERMINATED;
-      CONNECTION_HANDLERS.remove(this.connectionId);
     }
   }
 
@@ -785,18 +978,15 @@ public class ConnectionHandler implements Runnable {
             SQLState.ProtocolViolation);
     }
 
-    if (!Arrays.equals(secret, connectionToCancel.getSecret())) {
+    if (!MessageDigest.isEqual(secret, connectionToCancel.getSecret())) {
       logger.log(
           Level.WARNING,
           Logging.format(
               "CancelActiveStatement",
               () ->
                   MessageFormat.format(
-                      "User attempted to cancel a connection with the incorrect secret."
-                          + "Connection: {0}, Secret: {1}, Expected Secret: {2}",
-                      connectionId,
-                      Arrays.toString(secret),
-                      Arrays.toString(connectionToCancel.getSecret()))));
+                      "User attempted to cancel a connection with the incorrect secret. Connection: {0}",
+                      connectionId)));
       // Since the user does not accept a response, there is no need to except here: simply return.
       return false;
     }
@@ -989,12 +1179,19 @@ public class ConnectionHandler implements Runnable {
     return extendedQueryProtocolHandler;
   }
 
+  @VisibleForTesting
+  void setExtendedQueryProtocolHandler(ExtendedQueryProtocolHandler extendedQueryProtocolHandler) {
+    this.extendedQueryProtocolHandler = extendedQueryProtocolHandler;
+  }
+
   public synchronized ConnectionStatus getStatus() {
     return status;
   }
 
   public synchronized void setStatus(ConnectionStatus status) {
-    this.status = status;
+    if (this.status != ConnectionStatus.TERMINATED) {
+      this.status = status;
+    }
   }
 
   public WellKnownClient getWellKnownClient() {

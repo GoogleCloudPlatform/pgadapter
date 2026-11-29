@@ -72,19 +72,18 @@ abstract class AbstractRowProducer {
   }
 
   Future<Long> asyncWriteRows(ExecutorService executor, Writer writer) {
-    return executor.submit(
-        () -> {
-          try (writer) {
-            for (long rowIndex = 0L; rowIndex < rowCount; rowIndex++) {
-              String row = createRow(rowIndex);
-              if (row != null) {
-                writer.write(row + "\n");
-                rowCounterIncrementer.run();
-              }
-            }
-            return rowCount;
+    return executor.submit(() -> {
+      try (writer) {
+        for (long rowIndex = 0L; rowIndex < rowCount; rowIndex++) {
+          String row = createRow(rowIndex);
+          if (row != null) {
+            writer.write(row + "\n");
+            rowCounterIncrementer.run();
           }
-        });
+        }
+        return rowCount;
+      }
+    });
   }
 
   String createRow(long rowIndex) {
