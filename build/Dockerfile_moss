@@ -33,8 +33,8 @@ RUN mvn -B -s /root/.m2/settings.xml package -Passembly -Dmaven.test.skip=true
 #                                   RELEASE                                    #
 ################################################################################
 
-#eclipse-temurin:25-jre
-FROM us-docker.pkg.dev/artifact-foundry-prod/docker-3p-trusted/eclipse-temurin@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
+#eclipse-temurin:25-jre-ubi10-minimal
+FROM us-docker.pkg.dev/artifact-foundry-prod/docker-3p-trusted/eclipse-temurin@sha256:25d8fbdec171e24e474065a7a42f3e0980559f0ac57f54f5c682d42f3cfa3450
 
 COPY --from=build target/pgadapter /home/pgadapter
 COPY --from=build LICENSE /home/pgadapter/
