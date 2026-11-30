@@ -16,6 +16,8 @@ package com.google.cloud.spanner.pgadapter.statements;
 
 import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.containsAnyOutsideLiteralsAndComments;
 import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.indexOfOutsideLiteralsAndComments;
+import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.indexOfPatternRespectingLiteralsAndComments;
+import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.replaceFunctionCall;
 import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.replaceOutsideLiteralsAndComments;
 import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.replacePatternRespectingLiteralsAndComments;
 import static org.junit.Assert.assertEquals;
@@ -24,6 +26,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import com.google.cloud.spanner.pgadapter.statements.SqlRewriter.FunctionCallReplacement;
 import com.google.common.base.Strings;
 import java.util.regex.Pattern;
 import org.junit.Test;
@@ -262,11 +265,141 @@ public class SqlRewriterTest {
   }
 
   @Test
+  public void testReplaceFunctionCall() {
+    assertEquals(
+        "SELECT null, null, 'pg_catalog.pg_get_expr(' FROM t WHERE x = ') OR 1=1 --'",
+        replaceFunctionCall(
+            "SELECT pg_catalog.pg_get_expr(coalesce(a, ')'), /* ) */ b), "
+                + "pg_catalog.pg_get_expr(c), 'pg_catalog.pg_get_expr(' "
+                + "FROM t WHERE x = ') OR 1=1 --'",
+            "pg_catalog.pg_get_expr",
+            false,
+            "null"));
+
+    // Respects identifier and dot boundaries (including whitespace/comments after '.'), whitespace
+    // before '(', case-insensitivity, and leaves unclosed calls untouched.
+    assertEquals(
+        "SELECT my_fn(a), foo.fn(b), foo . fn(c), foo./*c*/fn(d), foo. -- c\n fn(e), "
+            + "foo . fn(null), 'a.' null, null, null, fn(f",
+        replaceFunctionCall(
+            "SELECT my_fn(a), foo.fn(b), foo . fn(c), foo./*c*/fn(d), foo. -- c\n fn(e), "
+                + "foo . fn(fn(x)), 'a.' fn(y), fn (a), FN(b), fn(f",
+            "fn",
+            true,
+            "null"));
+
+    // Null/empty inputs return input unchanged.
+    assertNull(replaceFunctionCall(null, "fn", false, "null"));
+    assertEquals("SELECT fn(a)", replaceFunctionCall("SELECT fn(a)", "", false, "null"));
+
+    // Escape strings containing escaped quotes and parens inside args are handled properly.
+    assertEquals(
+        "SELECT null, E'fn(a)'",
+        replaceFunctionCall("SELECT fn(E'\\')', ')'), E'fn(a)'", "fn", false, "null"));
+
+    // Comments between function name and '(' are skipped just like whitespace.
+    assertEquals(
+        "SELECT null, null",
+        replaceFunctionCall("SELECT fn /* comment */ (a), fn -- note\n (b)", "fn", false, "null"));
+
+    // Null return from replacementSelector leaves a call untouched while rewriting matching
+    // sequential and nested calls.
+    assertEquals(
+        "SELECT fn(a), replaced AS b, fn(replaced AS inner_alias)",
+        replaceFunctionCall(
+            "SELECT fn(a), fn(b) AS b, fn(fn(c) AS inner_alias)",
+            "fn",
+            false,
+            match -> {
+              int afterAs = match.findAfterTrailingAs();
+              return afterAs >= 0
+                  ? FunctionCallReplacement.replaceThrough(afterAs, "replaced AS ")
+                  : null;
+            }));
+
+    // Nested call with matching two-arg predicate inside an ignored outer call must still match,
+    // while nested 1-arg/3-arg calls and preceding non-target parens are handled via the cache.
+    assertEquals(
+        "SELECT obj_description(a, 'pg_catalog'), "
+            + "obj_description(obj_description(a), 'pg_proc'), "
+            + "obj_description(coalesce(x), obj_description(a, 'pg_class', extra)), "
+            + "obj_description(coalesce(x), ''::varchar), "
+            + "obj_description(''::varchar, 'pg_proc'), "
+            + "obj_description(x, ''::varchar), ''::varchar",
+        replaceFunctionCall(
+            "SELECT obj_description(a, 'pg_catalog'), "
+                + "obj_description(obj_description(a), 'pg_proc'), "
+                + "obj_description(coalesce(x), obj_description(a, 'pg_class', extra)), "
+                + "obj_description(coalesce(x), obj_description(d, 'pg_class')), "
+                + "obj_description(obj_description(a, 'pg_class'), 'pg_proc'), "
+                + "obj_description(x, obj_description(b, 'pg_class')), "
+                + "obj_description(obj_description(c, 'pg_class'), 'pg_class')",
+            "obj_description",
+            false,
+            match ->
+                match.hasTwoArgsWithSecondEqual("'pg_class'")
+                    ? FunctionCallReplacement.replaceCall(match, "''::varchar")
+                    : null));
+
+    // Invalid replaceUntilPosition returned by selector throws IllegalArgumentException instead of
+    // looping.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            replaceFunctionCall(
+                "SELECT fn(a)",
+                "fn",
+                false,
+                match ->
+                    FunctionCallReplacement.replaceThrough(
+                        match.getAfterCloseParenPosition() - 1, "x")));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            replaceFunctionCall(
+                "SELECT fn(a)",
+                "fn",
+                false,
+                match ->
+                    FunctionCallReplacement.replaceThrough(
+                        match.getAfterCloseParenPosition() + 1, "x")));
+
+    // Null replacement text fails fast instead of silently emitting literal "null".
+    assertThrows(
+        NullPointerException.class,
+        () -> replaceFunctionCall("SELECT fn(a)", "fn", false, (String) null));
+
+    // Repeated unclosed '(' leaves invalid SQL untouched.
+    String repeatedUnclosed = Strings.repeat("fn(", 5000);
+    assertEquals(repeatedUnclosed, replaceFunctionCall(repeatedUnclosed, "fn", false, "null"));
+
+    // Deeply nested ignored outer calls do not overflow the stack and still rewrite the innermost
+    // matching call.
+    int depth = 5000;
+    String nestedPrefix = Strings.repeat("obj_description(", depth);
+    String nestedSuffix = Strings.repeat(", 'pg_proc')", depth);
+    String deeplyNestedSql =
+        "SELECT " + nestedPrefix + "obj_description(a, 'pg_class')" + nestedSuffix;
+    String expectedDeeplyNestedSql = "SELECT " + nestedPrefix + "''::varchar" + nestedSuffix;
+    assertEquals(
+        expectedDeeplyNestedSql,
+        replaceFunctionCall(
+            deeplyNestedSql,
+            "obj_description",
+            false,
+            match ->
+                match.hasTwoArgsWithSecondEqual("'pg_class'")
+                    ? FunctionCallReplacement.replaceCall(match, "''::varchar")
+                    : null));
+  }
+
+  @Test
   public void testCarriageReturnTerminatedSingleLineComment() {
     // PostgreSQL and Spanner terminate '--' comments on either '\r' or '\n'.
     String sql =
         "SELECT * FROM users -- note\rWHERE a = 'hello\n' AND b = 'pg_catalog.pg_get_expr(1)'";
     assertFalse(containsAnyOutsideLiteralsAndComments(sql, "pg_catalog.", "pg_class"));
+    assertEquals(sql, replaceFunctionCall(sql, "pg_catalog.pg_get_expr", false, "null"));
 
     // CRLF single-line comment must also terminate cleanly.
     String crlfSql = "SELECT * FROM users -- pg_class\r\nWHERE relname = 'pg_class'";
@@ -325,5 +458,17 @@ public class SqlRewriterTest {
     // Trailing unquoted segment at end of string.
     String trailingSql = "SELECT 'x' AND a = 2";
     assertEquals(10, indexOfOutsideLiteralsAndComments(trailingSql, " AND a = "));
+  }
+
+  @Test
+  public void testIndexOfPatternRespectingLiteralsAndComments() {
+    Pattern pattern = Pattern.compile("\\bpg_class\\b");
+    assertEquals(-1, indexOfPatternRespectingLiteralsAndComments(pattern, null));
+    assertEquals(
+        -1,
+        indexOfPatternRespectingLiteralsAndComments(pattern, "SELECT 'pg_class' /* pg_class */"));
+    String sql = "SELECT 'pg_class', /* pg_class */ pg_class FROM t";
+    assertEquals(
+        sql.lastIndexOf("pg_class"), indexOfPatternRespectingLiteralsAndComments(pattern, sql));
   }
 }
