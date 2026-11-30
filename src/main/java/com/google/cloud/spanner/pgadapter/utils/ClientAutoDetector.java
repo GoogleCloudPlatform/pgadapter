@@ -187,7 +187,7 @@ public class ClientAutoDetector {
                           + "FROM\\s+\\(\\s+"
                           + "SELECT\\s+indrelid\\s*,\\s*indkey\\s*,\\s*generate_subscripts\\s*\\(\\s*indkey\\s*,\\s*1\\)\\s*idx\\s+"
                           + "FROM\\s+pg_index\\s+"
-                          + "WHERE indrelid\\s*=\\s*'\"?(.+?)\"?'::regclass\\s+"
+                          + "WHERE indrelid\\s*=\\s*'\"?((?:''|[^'])+?)\"?'::regclass\\s+"
                           + "AND indisprimary\\s*"
                           + "\\)\\s*i\\s+"
                           + "JOIN\\s+pg_attribute\\s+a\\s+"
@@ -207,7 +207,7 @@ public class ClientAutoDetector {
                           + "JOIN pg_attribute a\\s+"
                           + "ON a.attrelid = i.indrelid\\s+"
                           + "AND a.attnum = ANY\\(i.indkey\\)\\s+"
-                          + "WHERE i.indrelid = '\"?(.+?)\"?'::regclass\\s+"
+                          + "WHERE i.indrelid = '\"?((?:''|[^'])+?)\"?'::regclass\\s+"
                           + "AND i.indisprimary\\s+"
                           + "ORDER BY array_position\\(i.indkey, a.attnum\\)"),
                   "SELECT ic.column_name as attname\n"
@@ -223,30 +223,21 @@ public class ClientAutoDetector {
               RegexQueryPartReplacer.replace(
                   Pattern.compile("pg_get_expr\\s*\\(\\s*d\\.adbin\\s*,\\s*d\\.adrelid\\s*\\)"),
                   "d.adbin as pg_get_expr"),
-              RegexQueryPartReplacer.replace(
-                  Pattern.compile("col_description\\s*\\(\\s*.+\\s*,\\s*.+\\s*\\)"), "''::varchar"),
-              RegexQueryPartReplacer.replace(
-                  Pattern.compile(
-                      "pg_catalog\\.obj_description\\s*\\(\\s*.+\\s*,\\s*'pg_class'\\s*\\)\\s*AS\\s+"),
-                  "''::varchar AS "),
-              RegexQueryPartReplacer.replace(
-                  Pattern.compile(
-                      "pg_catalog\\.obj_description\\s*\\(\\s*.+\\s*,\\s*'pg_class'\\s*\\)"),
-                  "''::varchar AS obj_description"),
-              RegexQueryPartReplacer.replace(
-                  Pattern.compile("pg_get_indexdef\\s*\\(.+\\)"),
+              FunctionCallQueryPartReplacer.replace("col_description", "''::varchar"),
+              FunctionCallQueryPartReplacer.replace(
+                  "pg_get_indexdef",
                   "'CREATE INDEX ON USING btree ( )'::varchar AS pg_get_indexdef"),
+              FunctionCallQueryPartReplacer.replaceWhenFollowedByAs(
+                  "pg_get_constraintdef", "conbin AS "),
               RegexQueryPartReplacer.replace(
-                  Pattern.compile("pg_get_constraintdef\\s*\\(.+\\)\\s*AS\\s+"), "conbin AS "),
-              RegexQueryPartReplacer.replace(
-                  Pattern.compile("'\"(.+?)\"'::regclass"),
+                  Pattern.compile("'\"([^']+?)\"'::regclass"),
                   "mod(abs(spanner.farm_fingerprint('public.$1')), 2147483648)"),
               RegexQueryPartReplacer.replace(
                   Pattern.compile(
                       "string_agg\\(enum\\.enumlabel, ',' ORDER BY enum\\.enumsortorder\\)"),
                   "''::varchar"),
               RegexQueryPartReplacer.replace(
-                  Pattern.compile("(\\s+.+?)\\.oid::regclass::text"), " $1.relname"),
+                  Pattern.compile("(\\s+)([\\w.\"]+)\\.oid::regclass::text"), "$1$2.relname"),
               RegexQueryPartReplacer.replace(
                   Pattern.compile(
                       "t\\.typinput\\s*=\\s*'array_in\\(\\s*cstring\\s*,\\s*oid,\\s*integer\\)'::regprocedure"),

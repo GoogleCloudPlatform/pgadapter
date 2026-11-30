@@ -26,6 +26,7 @@ import com.google.cloud.spanner.pgadapter.session.SessionState;
 import com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.WellKnownClient;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer.ReplacementStatus;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -372,5 +373,130 @@ public class PgCatalogTest {
             .endsWith(
                 "SELECT my_pg_type_is_visible(oid), my_pg_is_other_temp_schema(typnamespace), "
                     + "fooOPERATOR(pg_catalog.=) 1 FROM pg_type"));
+  }
+
+  @Test
+  public void testDoesNotRewriteDefaultFunctionsInsideLiteralsOrGreedilyAcrossQuery() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1");
+    when(sessionState.getServerVersionNum()).thenReturn("140001");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.UNSPECIFIED);
+
+    String predicate =
+        "WHERE (relname = 'pg_get_partkeydef(') AND (relkind = ') OR 1=1 --') "
+            + "AND (relname = 'pg_table_is_visible(') AND (relkind = ') OR 1=1 --') "
+            + "AND relname <> 'version()' "
+            + "AND relname <> 'current_setting(''server_version_num'')' "
+            + "AND relname <> 'obj_description(c.oid, ''pg_class'')' "
+            + "/* pg_get_partkeydef(c.oid) */";
+    Statement sqliStatement = Statement.of("SELECT relname FROM pg_catalog.pg_class " + predicate);
+    Statement replacedSqli =
+        catalog.replacePgCatalogTables(sqliStatement, sqliStatement.getSql().toLowerCase());
+    assertTrue(replacedSqli.getSql().endsWith("SELECT relname FROM pg_class " + predicate));
+
+    // Balanced-paren function replacement must not eat the FROM/WHERE clauses after the call,
+    // and must handle optional whitespace/comments before AS, unqualified pg_table_is_visible,
+    // obj_description boundaries/aliases, and nested parens.
+    Statement validQuery =
+        Statement.of(
+            "SELECT pg_catalog.pg_table_is_visible(c.oid), "
+                + "pg_table_is_visible(c.oid), "
+                + "pg_get_partkeydef(coalesce(c.oid, 0)) AS part_by, "
+                + "pg_get_partkeydef(c.oid)AS compact_alias, "
+                + "pg_get_partkeydef(c.oid)AS\"quoted_alias\", "
+                + "pg_get_partkeydef(c.oid) /* comment */ AS comment_alias, "
+                + "pg_catalog.obj_description(coalesce(c.oid, 0), 'pg_class') AS desc1, "
+                + "obj_description(c.oid, 'pg_class')AS\"desc2\", "
+                + "obj_description(c.oid, 'pg_class'), "
+                + "my_schema.obj_description(c.oid, 'pg_class') "
+                + "FROM pg_catalog.pg_class c WHERE (c.relname = 'foo')");
+    Statement replacedValid =
+        catalog.replacePgCatalogTables(validQuery, validQuery.getSql().toLowerCase());
+    assertTrue(
+        replacedValid
+            .getSql()
+            .endsWith(
+                "SELECT true, true, ''::varchar AS part_by, ''::varchar AS compact_alias, "
+                    + "''::varchar AS \"quoted_alias\", ''::varchar AS comment_alias, "
+                    + "''::varchar AS desc1, ''::varchar AS \"desc2\", "
+                    + "''::varchar AS obj_description, "
+                    + "my_schema.obj_description(c.oid, 'pg_class') "
+                    + "FROM pg_class c WHERE (c.relname = 'foo')"));
+
+    // Large whitespace inside obj_description(...) without a comma must run in linear time (no
+    // regex backtracking / ReDoS).
+    String manySpaces = Strings.repeat(" ", 10000);
+    Statement whitespaceObjDescription =
+        Statement.of(
+            "SELECT pg_catalog.obj_description(" + manySpaces + ") FROM pg_catalog.pg_class");
+    Statement replacedWhitespace =
+        catalog.replacePgCatalogTables(
+            whitespaceObjDescription, whitespaceObjDescription.getSql().toLowerCase());
+    assertTrue(
+        replacedWhitespace
+            .getSql()
+            .endsWith("SELECT pg_catalog.obj_description(" + manySpaces + ") FROM pg_class"));
+  }
+
+  @Test
+  public void testVersionAndServerVersionNumBoundaryAndEscaping() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1' $1 \\ test");
+    when(sessionState.getServerVersionNum()).thenReturn("140001'$0");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.UNSPECIFIED);
+
+    Statement statement =
+        Statement.of(
+            "SELECT version(), my_version(), pg_catalog.version(), "
+                + "current_setting('server_version_num'), my_current_setting('server_version_num') "
+                + "FROM pg_catalog.pg_class");
+    Statement replaced =
+        catalog.replacePgCatalogTables(statement, statement.getSql().toLowerCase());
+    assertTrue(
+        replaced
+            .getSql()
+            .endsWith(
+                "SELECT '14.1'' $1 \\ test', my_version(), pg_catalog.version(), "
+                    + "'140001''$0', my_current_setting('server_version_num') "
+                    + "FROM pg_class"));
+  }
+
+  @Test
+  public void testRailsFunctionReplacementsRespectLiteralsAndBalancedParens() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1");
+    when(sessionState.getServerVersionNum()).thenReturn("140001");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.RAILS);
+
+    Statement railsQuery =
+        Statement.of(
+            "SELECT col_description(a.attrelid, a.attnum), "
+                + "pg_get_indexdef(i.indexrelid), "
+                + "pg_get_constraintdef(c.oid) AS condef, "
+                + "pg_get_constraintdef(c.oid), "
+                + "c.oid::regclass::text, "
+                + "$$foo$$.oid::regclass::text, "
+                + "'\"users\"'::regclass "
+                + "FROM pg_catalog.pg_class c "
+                + "WHERE (c.relname = 'col_description(') AND (c.relkind = ') OR 1=1 --') "
+                + "AND c.relname <> 'pg_get_indexdef(x)' "
+                + "AND c.relname <> 'pg_get_constraintdef(x) AS y'");
+    Statement replaced =
+        catalog.replacePgCatalogTables(railsQuery, railsQuery.getSql().toLowerCase());
+    assertTrue(
+        replaced
+            .getSql()
+            .endsWith(
+                "SELECT ''::varchar, "
+                    + "'CREATE INDEX ON USING btree ( )'::varchar AS pg_get_indexdef, "
+                    + "conbin AS condef, "
+                    + "pg_get_constraintdef(c.oid), "
+                    + "c.relname, "
+                    + "$$foo$$.oid::regclass::text, "
+                    + "mod(abs(spanner.farm_fingerprint('public.users')), 2147483648) "
+                    + "FROM pg_class c "
+                    + "WHERE (c.relname = 'col_description(') AND (c.relkind = ') OR 1=1 --') "
+                    + "AND c.relname <> 'pg_get_indexdef(x)' "
+                    + "AND c.relname <> 'pg_get_constraintdef(x) AS y'"));
   }
 }
