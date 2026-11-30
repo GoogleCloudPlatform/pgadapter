@@ -230,4 +230,148 @@ public class PgCatalogTest {
                     + "JOIN pg_partitioned_table pt ON pt.partrelid = c.oid "
                     + "WHERE c.relkind = 'p' AND ns.nspname = 'public'"));
   }
+
+  @Test
+  public void testReplacePgTypeVisibilityAndOperators() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.UNSPECIFIED);
+
+    Statement statement =
+        Statement.of(
+            "SELECT pg_type.oid, typname FROM pg_catalog.pg_type "
+                + "WHERE typname OPERATOR(pg_catalog.=) $1 "
+                + "AND NOT pg_catalog.pg_is_other_temp_schema(typnamespace) "
+                + "ORDER BY pg_catalog.pg_type_is_visible(pg_type.oid) DESC, pg_type.oid DESC LIMIT 1");
+    Statement replaced =
+        catalog.replacePgCatalogTables(statement, statement.getSql().toLowerCase());
+    assertTrue(
+        replaced
+            .getSql()
+            .endsWith(
+                "SELECT pg_type.oid, typname FROM pg_type "
+                    + "WHERE typname = $1 "
+                    + "AND NOT false "
+                    + "ORDER BY (pg_type.oid is not null) DESC, pg_type.oid DESC LIMIT 1"));
+
+    Statement arrayElementStatement =
+        Statement.of(
+            "SELECT e.oid, pg_catalog.pg_type_is_visible(e.oid), n.nspname, e.typname "
+                + "FROM pg_catalog.pg_type t "
+                + "JOIN pg_catalog.pg_type e ON t.typelem = e.oid "
+                + "JOIN pg_catalog.pg_namespace n ON e.typnamespace = n.oid "
+                + "WHERE t.oid OPERATOR(pg_catalog.=) $1");
+    Statement replacedArrayElement =
+        catalog.replacePgCatalogTables(
+            arrayElementStatement, arrayElementStatement.getSql().toLowerCase());
+    assertTrue(
+        replacedArrayElement
+            .getSql()
+            .endsWith(
+                "SELECT e.oid, (e.oid is not null), n.nspname, e.typname "
+                    + "FROM pg_type t "
+                    + "JOIN pg_type e ON t.typelem = e.oid "
+                    + "JOIN pg_namespace n ON e.typnamespace = n.oid "
+                    + "WHERE t.oid = $1"));
+
+    Statement likeOperatorStatement =
+        Statement.of(
+            "SELECT typname FROM pg_catalog.pg_type WHERE typname OPERATOR(pg_catalog.~~) '%int%'");
+    Statement replacedLike =
+        catalog.replacePgCatalogTables(
+            likeOperatorStatement, likeOperatorStatement.getSql().toLowerCase());
+    assertTrue(replacedLike.getSql().endsWith("WHERE typname LIKE '%int%'"));
+  }
+
+  @Test
+  public void testDoesNotRewriteInsideLiteralsOrAcrossQuotes() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.UNSPECIFIED);
+
+    String predicateWithSplitQuotes =
+        "WHERE typname = 'pg_is_other_temp_schema(x' AND typname = ') OR 1=1 -- ' "
+            + "AND typname = 'pg_type_is_visible(x' AND typname = ') OR 1=1 -- ' "
+            + "AND typname like'pg_is_other_temp_schema(x\\' AND typname = 'y' "
+            + "AND typname = 'OPERATOR(pg_catalog.=)' /* pg_type_is_visible(oid) */";
+    Statement statement =
+        Statement.of("SELECT typname FROM pg_catalog.pg_type " + predicateWithSplitQuotes);
+    Statement replaced =
+        catalog.replacePgCatalogTables(statement, statement.getSql().toLowerCase());
+    assertTrue(
+        replaced.getSql().endsWith("SELECT typname FROM pg_type " + predicateWithSplitQuotes));
+  }
+
+  @Test
+  public void testReplaceUnqualifiedVisibilityAllOperatorsCaseAndBoundaries() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.UNSPECIFIED);
+
+    Statement getArrayTypeStatement =
+        Statement.of(
+            "SELECT t.typarray, arr.typname FROM pg_catalog.pg_type t "
+                + "JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid "
+                + "JOIN pg_catalog.pg_type arr ON arr.oid = t.typarray "
+                + "WHERE t.typname OPERATOR(pg_catalog.=) $1 "
+                + "AND (n.nspname OPERATOR(pg_catalog.=) $2 OR $3 AND pg_catalog.pg_type_is_visible(t.oid)) "
+                + "ORDER BY t.oid DESC LIMIT 1");
+    Statement replacedArrayType =
+        catalog.replacePgCatalogTables(
+            getArrayTypeStatement, getArrayTypeStatement.getSql().toLowerCase());
+    assertTrue(
+        replacedArrayType
+            .getSql()
+            .endsWith(
+                "WHERE t.typname = $1 AND (n.nspname = $2 OR $3 AND (t.oid is not null)) ORDER BY t.oid DESC LIMIT 1"));
+
+    Statement operatorsStatement =
+        Statement.of(
+            "SELECT pg_type.oid FROM pg_catalog.pg_type "
+                + "WHERE typname operator( pg_catalog.<> ) 'a' "
+                + "AND typname OPERATOR(pg_catalog.!=) 'b' "
+                + "AND pg_type.oid OPERATOR(pg_catalog.<) 10 "
+                + "AND pg_type.oid OPERATOR(pg_catalog.<=) 11 "
+                + "AND pg_type.oid OPERATOR(pg_catalog.>) 1 "
+                + "AND pg_type.oid OPERATOR(pg_catalog.>=) 2 "
+                + "AND typname OPERATOR(pg_catalog.~) '^int' "
+                + "AND typname OPERATOR(pg_catalog.!~) '^_' "
+                + "AND typname OPERATOR(pg_catalog.~~)'%int%' "
+                + "AND (typname OPERATOR(pg_catalog.||) '_x') OPERATOR(pg_catalog.!~~) '%z%' "
+                + "AND NOT pg_is_other_temp_schema(typnamespace) "
+                + "AND PG_TYPE_IS_VISIBLE($1)");
+    Statement replacedOperators =
+        catalog.replacePgCatalogTables(
+            operatorsStatement, operatorsStatement.getSql().toLowerCase());
+    assertTrue(
+        replacedOperators
+            .getSql()
+            .endsWith(
+                "WHERE typname <> 'a' "
+                    + "AND typname != 'b' "
+                    + "AND pg_type.oid < 10 "
+                    + "AND pg_type.oid <= 11 "
+                    + "AND pg_type.oid > 1 "
+                    + "AND pg_type.oid >= 2 "
+                    + "AND typname ~ '^int' "
+                    + "AND typname !~ '^_' "
+                    + "AND typname LIKE '%int%' "
+                    + "AND (typname || '_x') NOT LIKE '%z%' "
+                    + "AND NOT false "
+                    + "AND ($1 is not null)"));
+
+    // Identifiers ending in function/operator names must not be rewritten.
+    Statement boundaryStatement =
+        Statement.of(
+            "SELECT my_pg_type_is_visible(oid), my_pg_is_other_temp_schema(typnamespace), "
+                + "fooOPERATOR(pg_catalog.=) 1 FROM pg_catalog.pg_type");
+    Statement replacedBoundary =
+        catalog.replacePgCatalogTables(boundaryStatement, boundaryStatement.getSql().toLowerCase());
+    assertTrue(
+        replacedBoundary
+            .getSql()
+            .endsWith(
+                "SELECT my_pg_type_is_visible(oid), my_pg_is_other_temp_schema(typnamespace), "
+                    + "fooOPERATOR(pg_catalog.=) 1 FROM pg_type"));
+  }
 }

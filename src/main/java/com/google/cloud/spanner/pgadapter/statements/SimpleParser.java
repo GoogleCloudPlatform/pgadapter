@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.apache.commons.text.StringEscapeUtils;
@@ -934,6 +935,7 @@ public class SimpleParser {
       return true;
     }
     if ((sql.charAt(pos) == 'e' || sql.charAt(pos) == 'E')
+        && (pos == 0 || !isValidIdentifierChar(sql.charAt(pos - 1)))
         && sql.length() > (pos + 1)
         && sql.charAt(pos + 1) == '\'') {
       pos++;
@@ -949,6 +951,7 @@ public class SimpleParser {
         && sql.charAt(pos + 1) == ASTERISK) {
       return skipMultiLineComment();
     } else if (sql.charAt(pos) == DOLLAR
+        && (pos == 0 || !isValidIdentifierChar(sql.charAt(pos - 1)))
         && sql.length() > (pos + 1)
         && (sql.charAt(pos + 1) == DOLLAR || isValidIdentifierFirstChar(sql.charAt(pos + 1)))
         && sql.indexOf(DOLLAR, pos + 1) > -1) {
@@ -1178,5 +1181,39 @@ public class SimpleParser {
         + Strings.repeat(" ", pos)
         + "^"
         + Strings.repeat(" ", Math.max(sql.length() - pos - 1, 0));
+  }
+
+  /**
+   * Applies {@code replacer} only to unquoted, non-comment segments of {@code sql}, preserving
+   * single/double/dollar-quoted strings and SQL comments verbatim so rewrites cannot alter string
+   * literals or match across quote boundaries.
+   */
+  static String replaceOutsideLiteralsAndComments(String sql, UnaryOperator<String> replacer) {
+    if (sql == null) {
+      return null;
+    }
+    SimpleParser parser = new SimpleParser(sql);
+    StringBuilder result = new StringBuilder(sql.length());
+    int unquotedStart = 0;
+    while (parser.pos < sql.length()) {
+      int posBefore = parser.pos;
+      boolean valid = parser.skipCommentsAndLiterals();
+      if (!valid && parser.pos < sql.length()) {
+        // False-start '$' (not a $tag$...$tag$ dollar quote); reset and treat '$' as normal SQL.
+        parser.pos = posBefore + 1;
+      } else if (parser.pos > posBefore) {
+        if (posBefore > unquotedStart) {
+          result.append(replacer.apply(sql.substring(unquotedStart, posBefore)));
+        }
+        result.append(sql, posBefore, parser.pos);
+        unquotedStart = parser.pos;
+      } else {
+        parser.pos++;
+      }
+    }
+    if (unquotedStart < sql.length()) {
+      result.append(replacer.apply(sql.substring(unquotedStart)));
+    }
+    return result.toString();
   }
 }

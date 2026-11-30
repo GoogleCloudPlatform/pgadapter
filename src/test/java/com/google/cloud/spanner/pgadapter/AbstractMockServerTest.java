@@ -126,7 +126,7 @@ public abstract class AbstractMockServerTest {
       Statement.newBuilder(
               "with "
                   + PG_TYPE_PREFIX
-                  + "\nSELECT substring(typname, 1, 1)='_' as is_array, typtype, typname, pg_type.oid   FROM pg_type   LEFT JOIN (select ns.oid as nspoid, ns.nspname, r.r           from pg_namespace as ns           join ( select 1 as r, 'public' as nspname ) as r          using ( nspname )        ) as sp     ON sp.nspoid = typnamespace  WHERE pg_type.oid = $1  ORDER BY sp.r, pg_type.oid DESC")
+                  + "\nSELECT substring(typname, 1, 1)='_' as is_array, typtype, typname, pg_type.oid   FROM pg_type  WHERE pg_type.oid = $1  ORDER BY (pg_type.oid is not null) DESC, pg_type.oid DESC")
           .bind("p1")
           .to(Oid.JSONB)
           .build();
@@ -174,7 +174,7 @@ public abstract class AbstractMockServerTest {
       Statement.of(
           "with "
               + PG_TYPE_PREFIX
-              + "\nSELECT pg_type.oid, typname   FROM pg_type   LEFT   JOIN (select ns.oid as nspoid, ns.nspname, r.r           from pg_namespace as ns           join ( select 1 as r, 'public' as nspname ) as r          using ( nspname )        ) as sp     ON sp.nspoid = typnamespace  WHERE typname = ('jsonb')  ORDER BY sp.r, pg_type.oid DESC LIMIT 1");
+              + "\nSELECT pg_type.oid, typname   FROM pg_type  WHERE typname = ('jsonb') AND NOT false ORDER BY (pg_type.oid is not null) DESC, pg_type.oid DESC LIMIT 1");
 
   protected static final ResultSet SELECT_JSONB_TYPE_BY_NAME_RESULT_SET =
       createSelectTypeByNameResultSet(Oid.JSONB, "jsonb");
@@ -191,7 +191,7 @@ public abstract class AbstractMockServerTest {
   protected static final String SELECT_TYPE_INFO_MULTI_SCHEMA =
       "with "
           + PG_TYPE_PREFIX
-          + "\nSELECT n.nspname  IN ('pg_catalog', 'public'), n.nspname, t.typname FROM pg_type t JOIN pg_namespace n ON t.typnamespace = n.oid WHERE t.oid = $1";
+          + "\nSELECT (t.oid is not null), n.nspname, t.typname FROM pg_type t JOIN pg_namespace n ON t.typnamespace = n.oid WHERE t.oid = $1";
   protected static final Statement SELECT_JSONB_TYPE_INFO_MULTI_SCHEMA =
       Statement.newBuilder(SELECT_TYPE_INFO_MULTI_SCHEMA).bind("p1").to(Oid.JSONB).build();
   protected static final Statement SELECT_JSONB_ARRAY_TYPE_INFO_MULTI_SCHEMA =
@@ -261,7 +261,7 @@ public abstract class AbstractMockServerTest {
     return Statement.newBuilder(
             "with "
                 + PG_TYPE_PREFIX
-                + "\nSELECT pg_type.oid, typname   FROM pg_type   LEFT   JOIN (select ns.oid as nspoid, ns.nspname, r.r           from pg_namespace as ns           join ( select 1 as r, 'public' as nspname ) as r          using ( nspname )        ) as sp     ON sp.nspoid = typnamespace  WHERE typname = $1  ORDER BY sp.r, pg_type.oid DESC LIMIT 1")
+                + "\nSELECT pg_type.oid, typname   FROM pg_type  WHERE typname = $1 AND NOT false ORDER BY (pg_type.oid is not null) DESC, pg_type.oid DESC LIMIT 1")
         .bind("p1")
         .to(name)
         .build();

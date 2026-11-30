@@ -15,6 +15,7 @@
 package com.google.cloud.spanner.pgadapter.statements;
 
 import com.google.cloud.spanner.pgadapter.utils.PgJdbcCatalog;
+import java.util.regex.Pattern;
 
 /**
  * Helper class for identifying and replacing JDBC metadata statements with statements that are
@@ -41,6 +42,11 @@ class JdbcMetadataStatementHelper {
   }
 
   static String replaceJdbcMetadataStatement(String sql) {
+    // Only invoked for JDBC (or replaceJdbcMetadataQueries) statements referencing pg_catalog.,
+    // pg_class, or databasechangelog, and returns immediately when OPERATOR( / pg_catalog.replace(
+    // are absent. Normalizing up front avoids duplicating all PgJdbcCatalog prefixes and WHERE/AND
+    // tail parsers for pgjdbc 42.7.15+.
+    sql = normalizePgCatalogOperators(sql);
     // First we look for a number of fixed query prefixes for queries that are completely replaced
     // with Spangres-compatible queries.
     if (sql.startsWith(PgJdbcCatalog.PG_JDBC_EXPORTED_IMPORTED_KEYS_PREFIX)
@@ -169,8 +175,9 @@ class JdbcMetadataStatementHelper {
         .replaceAll(
             PgJdbcCatalog.PG_JDBC_GENERATE_SCHEMAS_ARRAY,
             PgJdbcCatalog.PG_JDBC_GENERATE_SCHEMAS_ARRAY_REPLACEMENT)
-        .replaceAll("typinput='array_in'::regproc", "substring(typname, 1, 1)='_'")
-        .replaceAll("typinput='pg_catalog\\.array_in'::regproc", "substring(typname, 1, 1)='_'")
+        .replaceAll("typinput\\s*=\\s*'array_in'::regproc", "substring(typname, 1, 1)='_'")
+        .replaceAll(
+            "typinput\\s*=\\s*'pg_catalog\\.array_in'::regproc", "substring(typname, 1, 1)='_'")
 
         // Replace unsupported pg_catalog tables with fixed (empty) sub-selects.
         .replace(
@@ -389,12 +396,16 @@ class JdbcMetadataStatementHelper {
     String replacedSql = PgJdbcCatalog.PG_JDBC_GET_PRIMARY_KEY_REPLACEMENT;
     int startIndex;
     String wherePrefix1 = " WHERE true ";
+    String wherePrefix2 = " WHERE con.contype = 'p'";
     if (sql.contains(wherePrefix1)) {
       startIndex = sql.indexOf(wherePrefix1) + wherePrefix1.length();
+      replacedSql += " WHERE TRUE " + sql.substring(startIndex);
+    } else if (sql.contains(wherePrefix2)) {
+      startIndex = sql.indexOf(wherePrefix2) + wherePrefix2.length();
+      replacedSql += " WHERE IDX.INDEX_TYPE='PRIMARY_KEY' " + sql.substring(startIndex);
     } else {
       return sql;
     }
-    replacedSql += " WHERE TRUE " + sql.substring(startIndex);
     return replacedSql
         .replace(") result where  result.A_ATTNUM = (result.KEYS).x", "")
         .replace("AND result.KEY_SEQ <= KEY_COUNT", "")
@@ -435,5 +446,20 @@ class JdbcMetadataStatementHelper {
         .replace(
             " ORDER BY pkn.nspname,pkc.relname, con.conname,pos.n",
             " ORDER BY PARENT.TABLE_CATALOG, PARENT.TABLE_SCHEMA, PARENT.TABLE_NAME, " + keySeq);
+  }
+
+  private static final Pattern PG_CATALOG_REPLACE_PATTERN =
+      Pattern.compile("\\bpg_catalog\\.replace\\(");
+
+  private static String normalizePgCatalogOperators(String sql) {
+    if (!sql.contains("OPERATOR(") && !sql.contains("pg_catalog.replace(")) {
+      return sql;
+    }
+    return SimpleParser.replaceOutsideLiteralsAndComments(
+        sql,
+        segment ->
+            PG_CATALOG_REPLACE_PATTERN
+                .matcher(PgCatalog.normalizePgCatalogOperators(segment))
+                .replaceAll("replace("));
   }
 }
