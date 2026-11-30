@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Objects;
-import java.util.function.UnaryOperator;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.apache.commons.text.StringEscapeUtils;
@@ -751,11 +750,11 @@ public class SimpleParser {
     return sql.substring(start);
   }
 
-  private boolean isValidIdentifierFirstChar(char c) {
+  private static boolean isValidIdentifierFirstChar(char c) {
     return Character.isLetter(c) || c == '_';
   }
 
-  private boolean isValidIdentifierChar(char c) {
+  private static boolean isValidIdentifierChar(char c) {
     return isValidIdentifierFirstChar(c) || Character.isDigit(c) || c == '$';
   }
 
@@ -1089,12 +1088,20 @@ public class SimpleParser {
   }
 
   boolean skipSingleLineComment() {
-    int endIndex = sql.indexOf('\n', pos + 2);
-    if (endIndex == -1) {
-      pos = sql.length();
-      return true;
+    pos += 2;
+    while (pos < sql.length()) {
+      char currentChar = sql.charAt(pos);
+      pos++;
+      if (currentChar == '\n') {
+        return true;
+      }
+      if (currentChar == '\r') {
+        if (pos < sql.length() && sql.charAt(pos) == '\n') {
+          pos++;
+        }
+        return true;
+      }
     }
-    pos = endIndex + 1;
     return true;
   }
 
@@ -1104,15 +1111,18 @@ public class SimpleParser {
     while (pos < sql.length()) {
       if (sql.charAt(pos) == SLASH && sql.length() > (pos + 1) && sql.charAt(pos + 1) == ASTERISK) {
         level++;
-      }
-      if (sql.charAt(pos) == ASTERISK && sql.length() > (pos + 1) && sql.charAt(pos + 1) == SLASH) {
+        pos += 2;
+      } else if (sql.charAt(pos) == ASTERISK
+          && sql.length() > (pos + 1)
+          && sql.charAt(pos + 1) == SLASH) {
         level--;
+        pos += 2;
         if (level == 0) {
-          pos += 2;
           return true;
         }
+      } else {
+        pos++;
       }
-      pos++;
     }
     pos = sql.length();
     return false;
@@ -1184,36 +1194,17 @@ public class SimpleParser {
   }
 
   /**
-   * Applies {@code replacer} only to unquoted, non-comment segments of {@code sql}, preserving
-   * single/double/dollar-quoted strings and SQL comments verbatim so rewrites cannot alter string
-   * literals or match across quote boundaries.
+   * Advances {@code pos} past a single comment or string/quoted-identifier literal at the current
+   * position, returning {@code true} if the cursor advanced.
    */
-  static String replaceOutsideLiteralsAndComments(String sql, UnaryOperator<String> replacer) {
-    if (sql == null) {
-      return null;
+  boolean advanceIfCommentOrLiteral() {
+    int positionBefore = pos;
+    boolean valid = skipCommentsAndLiterals();
+    if (!valid && pos < sql.length()) {
+      // False-start '$' (not a $tag$...$tag$ dollar quote); reset and treat '$' as normal SQL.
+      pos = positionBefore;
+      return false;
     }
-    SimpleParser parser = new SimpleParser(sql);
-    StringBuilder result = new StringBuilder(sql.length());
-    int unquotedStart = 0;
-    while (parser.pos < sql.length()) {
-      int posBefore = parser.pos;
-      boolean valid = parser.skipCommentsAndLiterals();
-      if (!valid && parser.pos < sql.length()) {
-        // False-start '$' (not a $tag$...$tag$ dollar quote); reset and treat '$' as normal SQL.
-        parser.pos = posBefore + 1;
-      } else if (parser.pos > posBefore) {
-        if (posBefore > unquotedStart) {
-          result.append(replacer.apply(sql.substring(unquotedStart, posBefore)));
-        }
-        result.append(sql, posBefore, parser.pos);
-        unquotedStart = parser.pos;
-      } else {
-        parser.pos++;
-      }
-    }
-    if (unquotedStart < sql.length()) {
-      result.append(replacer.apply(sql.substring(unquotedStart)));
-    }
-    return result.toString();
+    return pos > positionBefore;
   }
 }

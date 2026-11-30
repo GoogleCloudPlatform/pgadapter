@@ -167,7 +167,7 @@ public class PgCatalog {
       return Tuple.of(sql, ReplacementStatus.CONTINUE);
     }
     return Tuple.of(
-        SimpleParser.replaceOutsideLiteralsAndComments(
+        SqlRewriter.replaceOutsideLiteralsAndComments(
             sql,
             segment -> {
               String replaced =

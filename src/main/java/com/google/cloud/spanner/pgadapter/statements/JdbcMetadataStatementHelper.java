@@ -455,7 +455,7 @@ class JdbcMetadataStatementHelper {
     if (!sql.contains("OPERATOR(") && !sql.contains("pg_catalog.replace(")) {
       return sql;
     }
-    return SimpleParser.replaceOutsideLiteralsAndComments(
+    return SqlRewriter.replaceOutsideLiteralsAndComments(
         sql,
         segment ->
             PG_CATALOG_REPLACE_PATTERN
