@@ -1087,10 +1087,8 @@ public class WireMessageTest {
     DataOutputStream portalDataOutputStream = new DataOutputStream(portalOutputStream);
     portalDataOutputStream.writeInt(12);
     portalDataOutputStream.writeBytes("too-long-portal");
-    assertFatalProtocolViolation(
-        () ->
-            new BindMessage(
-                createAuthenticatedConnectionHandler(portalOutputStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new BindMessage(createAuthenticatedConnectionHandler(portalOutputStream.toByteArray())));
 
     // Unterminated portalName at maxBytes > 1 (16 - 4 - 7 = 5 bytes max, 5 non-null bytes sent)
     ByteArrayOutputStream multiBytePortalOutputStream = new ByteArrayOutputStream();
@@ -1098,10 +1096,9 @@ public class WireMessageTest {
         new DataOutputStream(multiBytePortalOutputStream);
     multiBytePortalDataOutputStream.writeInt(16);
     multiBytePortalDataOutputStream.writeBytes("abcde");
-    assertFatalProtocolViolation(
-        () ->
-            new BindMessage(
-                createAuthenticatedConnectionHandler(multiBytePortalOutputStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new BindMessage(
+            createAuthenticatedConnectionHandler(multiBytePortalOutputStream.toByteArray())));
 
     // Unterminated statementName
     ByteArrayOutputStream statementOutputStream = new ByteArrayOutputStream();
@@ -1109,10 +1106,8 @@ public class WireMessageTest {
     statementDataOutputStream.writeInt(12);
     statementDataOutputStream.writeByte(0); // portalName = ""
     statementDataOutputStream.writeBytes("too-long-statement");
-    assertFatalProtocolViolation(
-        () ->
-            new BindMessage(
-                createAuthenticatedConnectionHandler(statementOutputStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new BindMessage(createAuthenticatedConnectionHandler(statementOutputStream.toByteArray())));
   }
 
   @Test
@@ -1124,10 +1119,8 @@ public class WireMessageTest {
     negativeFormatOutputStream.writeByte(0);
     negativeFormatOutputStream.writeByte(0);
     negativeFormatOutputStream.writeShort(-1);
-    assertFatalProtocolViolation(
-        () ->
-            new BindMessage(
-                createAuthenticatedConnectionHandler(negativeFormatStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new BindMessage(createAuthenticatedConnectionHandler(negativeFormatStream.toByteArray())));
 
     // Result format code count exceeding remaining length.
     ByteArrayOutputStream oversizedResultFormatStream = new ByteArrayOutputStream();
@@ -1139,10 +1132,9 @@ public class WireMessageTest {
     oversizedResultFormatOutputStream.writeShort(0);
     oversizedResultFormatOutputStream.writeShort(0);
     oversizedResultFormatOutputStream.writeShort(1);
-    assertFatalProtocolViolation(
-        () ->
-            new BindMessage(
-                createAuthenticatedConnectionHandler(oversizedResultFormatStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new BindMessage(
+            createAuthenticatedConnectionHandler(oversizedResultFormatStream.toByteArray())));
 
     // Trailing unused bytes in declared frame length.
     ByteArrayOutputStream trailingBytesStream = new ByteArrayOutputStream();
@@ -1154,10 +1146,8 @@ public class WireMessageTest {
     trailingBytesOutputStream.writeShort(0);
     trailingBytesOutputStream.writeShort(0);
     trailingBytesOutputStream.writeShort(0);
-    assertFatalProtocolViolation(
-        () ->
-            new BindMessage(
-                createAuthenticatedConnectionHandler(trailingBytesStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new BindMessage(createAuthenticatedConnectionHandler(trailingBytesStream.toByteArray())));
   }
 
   @Test
@@ -1194,10 +1184,8 @@ public class WireMessageTest {
     oversizedArgumentOutputStream.writeShort(0); // argumentFormatCodes
     oversizedArgumentOutputStream.writeShort(1); // arguments
     oversizedArgumentOutputStream.writeInt(Integer.MAX_VALUE); // malicious 2 GB argument length
-    assertFatalProtocolViolation(
-        () ->
-            new FunctionCallMessage(
-                createConnectionHandler(oversizedArgumentStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new FunctionCallMessage(createConnectionHandler(oversizedArgumentStream.toByteArray())));
 
     // Argument format codes exceeding remaining frame length.
     ByteArrayOutputStream oversizedFormatCodesStream = new ByteArrayOutputStream();
@@ -1206,10 +1194,8 @@ public class WireMessageTest {
     oversizedFormatCodesOutputStream.writeInt(14);
     oversizedFormatCodesOutputStream.writeInt(1);
     oversizedFormatCodesOutputStream.writeShort(2);
-    assertFatalProtocolViolation(
-        () ->
-            new FunctionCallMessage(
-                createConnectionHandler(oversizedFormatCodesStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new FunctionCallMessage(createConnectionHandler(oversizedFormatCodesStream.toByteArray())));
 
     // Trailing bytes mismatch.
     ByteArrayOutputStream trailingStream = new ByteArrayOutputStream();
@@ -1233,10 +1219,8 @@ public class WireMessageTest {
     negativeCountOutputStream.writeByte(0);
     negativeCountOutputStream.writeByte(0);
     negativeCountOutputStream.writeShort(-1);
-    assertFatalProtocolViolation(
-        () ->
-            new ParseMessage(
-                createAuthenticatedConnectionHandler(negativeCountStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new ParseMessage(createAuthenticatedConnectionHandler(negativeCountStream.toByteArray())));
 
     // Parameter count exceeding remaining bytes.
     ByteArrayOutputStream oversizedCountStream = new ByteArrayOutputStream();
@@ -1245,10 +1229,8 @@ public class WireMessageTest {
     oversizedCountOutputStream.writeByte(0);
     oversizedCountOutputStream.writeByte(0);
     oversizedCountOutputStream.writeShort(1);
-    assertFatalProtocolViolation(
-        () ->
-            new ParseMessage(
-                createAuthenticatedConnectionHandler(oversizedCountStream.toByteArray())));
+    assertFatalProtocolViolation(() ->
+        new ParseMessage(createAuthenticatedConnectionHandler(oversizedCountStream.toByteArray())));
 
     // Trailing unused bytes in declared frame length.
     ByteArrayOutputStream trailingStream = new ByteArrayOutputStream();
