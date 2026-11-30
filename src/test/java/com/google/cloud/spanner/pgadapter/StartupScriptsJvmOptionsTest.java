@@ -314,12 +314,12 @@ public class StartupScriptsJvmOptionsTest {
   }
 
   @Test
-  public void testDockerfilesUseNobleAndExcludeGatewayMain() throws IOException {
+  public void testDockerfilesUseUbi10MinimalAndExcludeGatewayMain() throws IOException {
     List<String> mossLines =
         Files.readAllLines(Paths.get("build", "Dockerfile_moss"), StandardCharsets.UTF_8);
     assertTrue(
-        "build/Dockerfile_moss must declare #eclipse-temurin:25-jre-noble",
-        mossLines.contains("#eclipse-temurin:25-jre-noble"));
+        "build/Dockerfile_moss must declare #eclipse-temurin:25-jre-ubi10-minimal",
+        mossLines.contains("#eclipse-temurin:25-jre-ubi10-minimal"));
     assertFalse(
         "build/Dockerfile_moss must not retain #eclipse-temurin:25-jre",
         mossLines.contains("#eclipse-temurin:25-jre"));
@@ -334,8 +334,8 @@ public class StartupScriptsJvmOptionsTest {
     List<String> dockerLines =
         Files.readAllLines(Paths.get("build", "Dockerfile"), StandardCharsets.UTF_8);
     assertTrue(
-        "build/Dockerfile must use FROM eclipse-temurin:25-jre-noble",
-        dockerLines.contains("FROM eclipse-temurin:25-jre-noble"));
+        "build/Dockerfile must use FROM eclipse-temurin:25-jre-ubi10-minimal",
+        dockerLines.contains("FROM eclipse-temurin:25-jre-ubi10-minimal"));
 
     String emulatorDockerfile =
         new String(
