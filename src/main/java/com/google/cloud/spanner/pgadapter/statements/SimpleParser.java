@@ -754,7 +754,7 @@ public class SimpleParser {
     return Character.isLetter(c) || c == '_';
   }
 
-  private static boolean isValidIdentifierChar(char c) {
+  static boolean isValidIdentifierChar(char c) {
     return isValidIdentifierFirstChar(c) || Character.isDigit(c) || c == '$';
   }
 
@@ -1206,5 +1206,126 @@ public class SimpleParser {
       return false;
     }
     return pos > positionBefore;
+  }
+
+  /**
+   * Starting with {@code pos} at {@code '('}, advances {@code pos} past the matching {@code ')'}
+   * while skipping comments and string/quoted-identifier literals. Returns {@code true} if a
+   * matching {@code ')'} was found, or {@code false} if the end of SQL was reached first.
+   */
+  boolean skipToMatchingCloseParen() {
+    if (pos >= sql.length() || sql.charAt(pos) != '(') {
+      return false;
+    }
+    pos++;
+    int depth = 1;
+    while (pos < sql.length() && depth > 0) {
+      if (advanceIfCommentOrLiteral()) {
+        continue;
+      }
+      char currentChar = sql.charAt(pos);
+      if (currentChar == '(') {
+        depth++;
+      } else if (currentChar == ')') {
+        depth--;
+      }
+      pos++;
+    }
+    return depth == 0;
+  }
+
+  /**
+   * Advances {@code pos} past optional whitespace/comments, a case-insensitive {@code AS} keyword
+   * followed by whitespace, a comment, or a double-quoted identifier, and trailing
+   * whitespace/comments. Restores {@code pos} and returns {@code false} if no {@code AS} clause is
+   * present.
+   */
+  boolean skipTrailingAs() {
+    int originalPosition = pos;
+    skipWhitespaces();
+    if (pos + 2 >= sql.length() || !sql.regionMatches(true, pos, "as", 0, 2)) {
+      pos = originalPosition;
+      return false;
+    }
+    int afterAs = pos + 2;
+    char nextChar = sql.charAt(afterAs);
+    if (Character.isWhitespace(nextChar) || nextChar == '"' || isCommentStart(afterAs)) {
+      pos = afterAs;
+      skipWhitespaces();
+      return true;
+    }
+    pos = originalPosition;
+    return false;
+  }
+
+  private boolean isCommentStart(int index) {
+    if (index + 1 >= sql.length()) {
+      return false;
+    }
+    char first = sql.charAt(index);
+    char second = sql.charAt(index + 1);
+    return (first == '/' && second == '*') || (first == '-' && second == '-');
+  }
+
+  /**
+   * Returns {@code true} if the parenthesized argument list {@code [openParenPosition,
+   * afterCloseParenPosition)} has exactly two top-level arguments where the first is non-empty and
+   * the second (trimmed of surrounding whitespace and comments) equals {@code expectedSecondArg}.
+   */
+  boolean hasTwoArgsWithSecondEqual(
+      int openParenPosition, int afterCloseParenPosition, String expectedSecondArg) {
+    int argsEnd = afterCloseParenPosition - 1;
+    if (argsEnd <= openParenPosition + 1) {
+      return false;
+    }
+    int originalPosition = pos;
+    try {
+      pos = openParenPosition + 1;
+      skipWhitespaces();
+      int firstArgStart = pos;
+      int commaPosition = findSingleTopLevelComma(argsEnd);
+      if (commaPosition < 0 || commaPosition == firstArgStart) {
+        return false;
+      }
+      pos = commaPosition + 1;
+      return matchesExactTokenBefore(expectedSecondArg, argsEnd);
+    } finally {
+      pos = originalPosition;
+    }
+  }
+
+  private int findSingleTopLevelComma(int endPosition) {
+    int depth = 0;
+    int commaPosition = -1;
+    while (pos < endPosition) {
+      if (advanceIfCommentOrLiteral()) {
+        continue;
+      }
+      char currentChar = sql.charAt(pos);
+      if (currentChar == '(') {
+        depth++;
+      } else if (currentChar == ')') {
+        depth--;
+      } else if (currentChar == ',' && depth == 0) {
+        if (commaPosition >= 0) {
+          return -1;
+        }
+        commaPosition = pos;
+      }
+      pos++;
+    }
+    return commaPosition;
+  }
+
+  private boolean matchesExactTokenBefore(String expectedToken, int endPosition) {
+    skipWhitespaces();
+    int tokenStart = pos;
+    if (tokenStart + expectedToken.length() > endPosition
+        || !sql.regionMatches(false, tokenStart, expectedToken, 0, expectedToken.length())) {
+      return false;
+    }
+    pos = tokenStart + expectedToken.length();
+    skipWhitespaces();
+    return pos == endPosition;
   }
 }

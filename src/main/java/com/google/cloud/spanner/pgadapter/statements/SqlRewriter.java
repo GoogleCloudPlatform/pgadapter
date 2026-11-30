@@ -32,6 +32,66 @@ import javax.annotation.Nullable;
 public final class SqlRewriter {
   private SqlRewriter() {}
 
+  /** Callback selecting the replacement and consumed end position for a matched function call. */
+  @FunctionalInterface
+  public interface FunctionCallReplacementSelector {
+    @Nullable
+    Tuple<Integer, String> select(FunctionCallMatch match);
+  }
+
+  /**
+   * Represents a matched {@code functionName(...)} call and exposes stateful helpers backed by the
+   * active {@link SimpleParser} instance.
+   */
+  public static final class FunctionCallMatch {
+    private final SimpleParser parser;
+    private final int openParenPosition;
+    private final int afterCloseParenPosition;
+
+    private FunctionCallMatch(
+        SimpleParser parser, int openParenPosition, int afterCloseParenPosition) {
+      this.parser = parser;
+      this.openParenPosition = openParenPosition;
+      this.afterCloseParenPosition = afterCloseParenPosition;
+    }
+
+    public String getSql() {
+      return parser.getSql();
+    }
+
+    public int getOpenParenPosition() {
+      return openParenPosition;
+    }
+
+    public int getAfterCloseParenPosition() {
+      return afterCloseParenPosition;
+    }
+
+    /**
+     * Returns {@code true} if the call has exactly two top-level arguments where the first is
+     * non-empty and the second (trimmed of surrounding whitespace and comments) equals {@code
+     * expectedSecondArg}.
+     */
+    public boolean hasTwoArgsWithSecondEqual(String expectedSecondArg) {
+      return parser.hasTwoArgsWithSecondEqual(
+          openParenPosition, afterCloseParenPosition, expectedSecondArg);
+    }
+
+    /**
+     * If the call is immediately followed by optional whitespace/comments and an {@code AS} alias
+     * clause, returns the position right before the alias identifier; otherwise returns {@code -1}.
+     */
+    public int findAfterTrailingAs() {
+      int originalPosition = parser.getPos();
+      try {
+        parser.setPos(afterCloseParenPosition);
+        return parser.skipTrailingAs() ? parser.getPos() : -1;
+      } finally {
+        parser.setPos(originalPosition);
+      }
+    }
+  }
+
   /**
    * Applies {@code replacer} only to unquoted, non-comment segments of {@code sql}, preserving
    * single/double/dollar-quoted strings and SQL comments verbatim so rewrites cannot alter string
@@ -183,6 +243,78 @@ public final class SqlRewriter {
     return Tuple.of(Boolean.TRUE, result.toString());
   }
 
+  /**
+   * Replaces calls to {@code functionName(...)} occurring outside string literals, double-quoted
+   * identifiers, and SQL comments with {@code replacement}. Parentheses inside nested calls,
+   * literals, and comments within the argument list are balanced properly.
+   */
+  static String replaceFunctionCall(
+      String sql, String functionName, boolean caseInsensitive, String replacement) {
+    return replaceFunctionCall(
+        sql,
+        functionName,
+        caseInsensitive,
+        match -> Tuple.of(match.getAfterCloseParenPosition(), replacement));
+  }
+
+  /**
+   * Replaces calls to {@code functionName(...)} occurring outside string literals, double-quoted
+   * identifiers, and SQL comments using {@code replacementSelector}, which receives a {@link
+   * FunctionCallMatch} and returns {@code Tuple.of(endPositionToConsume, replacementText)}, or
+   * {@code null} to leave the call untouched.
+   */
+  public static String replaceFunctionCall(
+      String sql,
+      String functionName,
+      boolean caseInsensitive,
+      FunctionCallReplacementSelector replacementSelector) {
+    if (!mightContainFunctionCall(sql, functionName, caseInsensitive)) {
+      return sql;
+    }
+    SimpleParser parser = new SimpleParser(sql);
+    StringBuilder result = null;
+    int lastAppended = 0;
+    while (parser.getPos() < sql.length()) {
+      if (parser.advanceIfCommentOrLiteral()) {
+        continue;
+      }
+      int functionStart = parser.getPos();
+      int openParenPosition =
+          findFunctionCallOpenParen(sql, functionStart, functionName, caseInsensitive);
+      if (openParenPosition < 0) {
+        parser.setPos(functionStart + 1);
+        continue;
+      }
+      parser.setPos(openParenPosition);
+      if (!parser.skipToMatchingCloseParen()) {
+        // Unclosed '(' reaches EOF; stop scanning to remain O(N) on invalid SQL.
+        break;
+      }
+      int afterCloseParenPosition = parser.getPos();
+      Tuple<Integer, String> selected =
+          replacementSelector.select(
+              new FunctionCallMatch(parser, openParenPosition, afterCloseParenPosition));
+      if (selected == null) {
+        continue;
+      }
+      int consumeEnd = validateConsumeEnd(selected.x(), afterCloseParenPosition, sql.length());
+      if (result == null) {
+        result = new StringBuilder(sql.length());
+      }
+      result.append(sql, lastAppended, functionStart);
+      result.append(selected.y());
+      lastAppended = consumeEnd;
+      parser.setPos(consumeEnd);
+    }
+    if (result == null) {
+      return sql;
+    }
+    if (lastAppended < sql.length()) {
+      result.append(sql, lastAppended, sql.length());
+    }
+    return result.toString();
+  }
+
   private static Matcher createMatcher(Pattern pattern, String sql) {
     Matcher matcher = pattern.matcher(sql);
     matcher.useTransparentBounds(true);
@@ -293,6 +425,74 @@ public final class SqlRewriter {
       result.append(groupValue);
     }
     return cursor;
+  }
+
+  private static boolean mightContainFunctionCall(
+      String sql, String functionName, boolean caseInsensitive) {
+    if (sql == null
+        || functionName == null
+        || functionName.isEmpty()
+        || sql.length() < functionName.length() + 2) {
+      return false;
+    }
+    return caseInsensitive ? containsIgnoreCase(sql, functionName) : sql.contains(functionName);
+  }
+
+  private static int findFunctionCallOpenParen(
+      String sql, int position, String functionName, boolean caseInsensitive) {
+    if (!isFunctionNameAt(sql, position, functionName, caseInsensitive)) {
+      return -1;
+    }
+    int scanPosition = position + functionName.length();
+    while (scanPosition < sql.length() && Character.isWhitespace(sql.charAt(scanPosition))) {
+      scanPosition++;
+    }
+    return scanPosition < sql.length() && sql.charAt(scanPosition) == '(' ? scanPosition : -1;
+  }
+
+  private static int validateConsumeEnd(
+      int consumeEnd, int afterCloseParenPosition, int sqlLength) {
+    if (consumeEnd < afterCloseParenPosition || consumeEnd > sqlLength) {
+      throw new IllegalArgumentException(
+          "Invalid consumeEnd position: "
+              + consumeEnd
+              + " (afterCloseParen="
+              + afterCloseParenPosition
+              + ")");
+    }
+    return consumeEnd;
+  }
+
+  private static boolean containsIgnoreCase(String haystack, String needle) {
+    int needleLength = needle.length();
+    int maxStart = haystack.length() - needleLength;
+    if (maxStart < 0) {
+      return false;
+    }
+    char firstLower = Character.toLowerCase(needle.charAt(0));
+    char firstUpper = Character.toUpperCase(needle.charAt(0));
+    for (int index = 0; index <= maxStart; index++) {
+      char currentChar = haystack.charAt(index);
+      if ((currentChar == firstLower || currentChar == firstUpper)
+          && haystack.regionMatches(true, index, needle, 0, needleLength)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isFunctionNameAt(
+      String sql, int position, String functionName, boolean caseInsensitive) {
+    if (position + functionName.length() > sql.length()) {
+      return false;
+    }
+    if (position > 0) {
+      char previousChar = sql.charAt(position - 1);
+      if (SimpleParser.isValidIdentifierChar(previousChar) || previousChar == '.') {
+        return false;
+      }
+    }
+    return sql.regionMatches(caseInsensitive, position, functionName, 0, functionName.length());
   }
 
   @Nullable

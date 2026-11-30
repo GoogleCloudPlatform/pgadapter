@@ -16,6 +16,7 @@ package com.google.cloud.spanner.pgadapter.statements;
 
 import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.containsAnyOutsideLiteralsAndComments;
 import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.indexOfOutsideLiteralsAndComments;
+import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.replaceFunctionCall;
 import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.replaceOutsideLiteralsAndComments;
 import static com.google.cloud.spanner.pgadapter.statements.SqlRewriter.replacePatternRespectingLiteralsAndComments;
 import static org.junit.Assert.assertEquals;
@@ -24,6 +25,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import com.google.cloud.Tuple;
 import com.google.common.base.Strings;
 import java.util.regex.Pattern;
 import org.junit.Test;
@@ -262,11 +264,66 @@ public class SqlRewriterTest {
   }
 
   @Test
+  public void testReplaceFunctionCall() {
+    assertEquals(
+        "SELECT null, null, 'pg_catalog.pg_get_expr(' FROM t WHERE x = ') OR 1=1 --'",
+        replaceFunctionCall(
+            "SELECT pg_catalog.pg_get_expr(coalesce(a, ')'), /* ) */ b), "
+                + "pg_catalog.pg_get_expr(c), 'pg_catalog.pg_get_expr(' "
+                + "FROM t WHERE x = ') OR 1=1 --'",
+            "pg_catalog.pg_get_expr",
+            false,
+            "null"));
+
+    // Respects identifier and dot boundaries, whitespace before '(', case-insensitivity, and leaves
+    // unclosed calls untouched.
+    assertEquals(
+        "SELECT my_fn(a), foo.fn(b), null, null, fn(c",
+        replaceFunctionCall("SELECT my_fn(a), foo.fn(b), fn (a), FN(b), fn(c", "fn", true, "null"));
+
+    // Null/empty inputs return input unchanged.
+    assertNull(replaceFunctionCall(null, "fn", false, "null"));
+    assertEquals("SELECT fn(a)", replaceFunctionCall("SELECT fn(a)", "", false, "null"));
+
+    // Escape strings containing escaped quotes and parens inside args are handled properly.
+    assertEquals(
+        "SELECT null, E'fn(a)'",
+        replaceFunctionCall("SELECT fn(E'\\')', ')'), E'fn(a)'", "fn", false, "null"));
+
+    // Null return from replacementSelector leaves a call untouched while rewriting matching ones.
+    assertEquals(
+        "SELECT fn(a), replaced AS b",
+        replaceFunctionCall(
+            "SELECT fn(a), fn(b) AS b",
+            "fn",
+            false,
+            match ->
+                match.getSql().startsWith(" AS ", match.getAfterCloseParenPosition())
+                    ? Tuple.of(match.getAfterCloseParenPosition() + 4, "replaced AS ")
+                    : null));
+
+    // Invalid consumeEnd returned by selector throws IllegalArgumentException instead of looping.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            replaceFunctionCall(
+                "SELECT fn(a)",
+                "fn",
+                false,
+                match -> Tuple.of(match.getAfterCloseParenPosition() - 1, "x")));
+
+    // Repeated unclosed '(' must complete in linear time and leave invalid SQL untouched.
+    String repeatedUnclosed = Strings.repeat("fn(", 5000);
+    assertEquals(repeatedUnclosed, replaceFunctionCall(repeatedUnclosed, "fn", false, "null"));
+  }
+
+  @Test
   public void testCarriageReturnTerminatedSingleLineComment() {
     // PostgreSQL and Spanner terminate '--' comments on either '\r' or '\n'.
     String sql =
         "SELECT * FROM users -- note\rWHERE a = 'hello\n' AND b = 'pg_catalog.pg_get_expr(1)'";
     assertFalse(containsAnyOutsideLiteralsAndComments(sql, "pg_catalog.", "pg_class"));
+    assertEquals(sql, replaceFunctionCall(sql, "pg_catalog.pg_get_expr", false, "null"));
 
     // CRLF single-line comment must also terminate cleanly.
     String crlfSql = "SELECT * FROM users -- pg_class\r\nWHERE relname = 'pg_class'";

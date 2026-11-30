@@ -1015,6 +1015,63 @@ public class SimpleParserTest {
   }
 
   @Test
+  public void testSkipToMatchingCloseParen() {
+    SimpleParser parser = new SimpleParser("fn(coalesce(a, ')'), /* ) */ b) AS x");
+    parser.setPos(2);
+    assertTrue(parser.skipToMatchingCloseParen());
+    assertEquals(" AS x", parser.getSql().substring(parser.getPos()));
+
+    SimpleParser unclosed = new SimpleParser("fn(a, (b)");
+    unclosed.setPos(2);
+    assertFalse(unclosed.skipToMatchingCloseParen());
+    assertEquals(unclosed.getSql().length(), unclosed.getPos());
+
+    SimpleParser notAtParen = new SimpleParser("fn(a)");
+    notAtParen.setPos(0);
+    assertFalse(notAtParen.skipToMatchingCloseParen());
+    assertEquals(0, notAtParen.getPos());
+  }
+
+  @Test
+  public void testSkipTrailingAs() {
+    SimpleParser parser = new SimpleParser(" AS alias_name");
+    assertTrue(parser.skipTrailingAs());
+    assertEquals("alias_name", parser.getSql().substring(parser.getPos()));
+
+    SimpleParser commentAndQuoted = new SimpleParser(" /* c */ as\"quoted\"");
+    assertTrue(commentAndQuoted.skipTrailingAs());
+    assertEquals("\"quoted\"", commentAndQuoted.getSql().substring(commentAndQuoted.getPos()));
+
+    SimpleParser identifierStartingWithAs = new SimpleParser(" ascending");
+    assertFalse(identifierStartingWithAs.skipTrailingAs());
+    assertEquals(0, identifierStartingWithAs.getPos());
+
+    SimpleParser trailingAsAtEnd = new SimpleParser(" AS");
+    assertFalse(trailingAsAtEnd.skipTrailingAs());
+    assertEquals(0, trailingAsAtEnd.getPos());
+  }
+
+  @Test
+  public void testHasTwoArgsWithSecondEqual() {
+    String sql = "obj_description(coalesce(a, b), /* c */ 'pg_class' )";
+    SimpleParser parser = new SimpleParser(sql);
+    parser.setPos(3);
+    assertTrue(parser.hasTwoArgsWithSecondEqual(sql.indexOf('('), sql.length(), "'pg_class'"));
+    assertEquals(3, parser.getPos());
+
+    String threeArgs = "obj_description(a, 'pg_class', c)";
+    assertFalse(
+        new SimpleParser(threeArgs)
+            .hasTwoArgsWithSecondEqual(threeArgs.indexOf('('), threeArgs.length(), "'pg_class'"));
+
+    String emptyFirstArg = "obj_description( , 'pg_class')";
+    assertFalse(
+        new SimpleParser(emptyFirstArg)
+            .hasTwoArgsWithSecondEqual(
+                emptyFirstArg.indexOf('('), emptyFirstArg.length(), "'pg_class'"));
+  }
+
+  @Test
   public void testCommentTerminationEdgeCases() {
     // PostgreSQL terminates '--' comments on either '\r' or '\n'.
     assertEquals(
