@@ -19,6 +19,7 @@ import static org.junit.Assert.assertEquals;
 import com.google.cloud.Tuple;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer.ReplacementStatus;
 import com.google.common.base.Suppliers;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -94,5 +95,70 @@ public class RegexQueryPartReplacerTest {
     assertEquals(
         "select * from bar where active=true",
         replacer.replace("select * from foo where some_col='bar'").x());
+  }
+
+  @Test
+  public void testDoesNotReplaceInsideOrAcrossLiteralsAndComments() {
+    QueryPartReplacer partkeyReplacer =
+        RegexQueryPartReplacer.replace(
+            Pattern.compile("pg_get_partkeydef\\s*\\([^)]+\\)", Pattern.CASE_INSENSITIVE),
+            "''::varchar AS pg_get_partkeydef");
+    String sqliAttempt =
+        "SELECT * FROM pg_class WHERE (relname = 'pg_get_partkeydef(') AND (x = ') OR 1=1 --')";
+    Tuple<String, ReplacementStatus> sqliResult = partkeyReplacer.replace(sqliAttempt);
+    assertEquals(sqliAttempt, sqliResult.x());
+    assertEquals(ReplacementStatus.CONTINUE, sqliResult.y());
+
+    // A valid match after a rejected literal match must still be replaced.
+    Tuple<String, ReplacementStatus> afterLiteralResult =
+        partkeyReplacer.replace(
+            "SELECT * FROM pg_class WHERE relname = 'pg_get_partkeydef(' AND col = pg_get_partkeydef(c.oid)");
+    assertEquals(
+        "SELECT * FROM pg_class WHERE relname = 'pg_get_partkeydef(' AND col = ''::varchar AS pg_get_partkeydef",
+        afterLiteralResult.x());
+    assertEquals(ReplacementStatus.CONTINUE, afterLiteralResult.y());
+
+    // A pattern starting with a quote must not match across two separate string literals.
+    QueryPartReplacer regclassReplacer =
+        RegexQueryPartReplacer.replace(
+            Pattern.compile("'\"(.+?)\"'::regclass"),
+            "mod(abs(spanner.farm_fingerprint('public.$1')), 2147483648)");
+    Tuple<String, ReplacementStatus> regclassResult =
+        regclassReplacer.replace("WHERE a = '\"foo\"' AND b = '\"bar\"'::regclass");
+    assertEquals(
+        "WHERE a = '\"foo\"' AND b = mod(abs(spanner.farm_fingerprint('public.bar')), 2147483648)",
+        regclassResult.x());
+    assertEquals(ReplacementStatus.CONTINUE, regclassResult.y());
+
+    // replaceAndStop and replaceAllAndStop must return CONTINUE when pattern only appears in
+    // literals/comments.
+    QueryPartReplacer stopReplacer =
+        RegexQueryPartReplacer.replaceAndStop(Pattern.compile("foo\\(\\)"), "bar");
+    Tuple<String, ReplacementStatus> stopResult =
+        stopReplacer.replace("SELECT 'foo()', \"foo()\", $$foo()$$ -- foo()");
+    assertEquals("SELECT 'foo()', \"foo()\", $$foo()$$ -- foo()", stopResult.x());
+    assertEquals(ReplacementStatus.CONTINUE, stopResult.y());
+
+    QueryPartReplacer allAndStopReplacer =
+        RegexQueryPartReplacer.replaceAllAndStop(Pattern.compile("foo\\(\\)"), "bar");
+    Tuple<String, ReplacementStatus> allAndStopResult =
+        allAndStopReplacer.replace("SELECT 'foo()' /* foo() */");
+    assertEquals("SELECT 'foo()' /* foo() */", allAndStopResult.x());
+    assertEquals(ReplacementStatus.CONTINUE, allAndStopResult.y());
+
+    // Supplier must not be evaluated when all matches are inside literals or comments.
+    AtomicInteger invocations = new AtomicInteger();
+    QueryPartReplacer lazyReplacer =
+        RegexQueryPartReplacer.replace(
+            Pattern.compile("version\\(\\)"),
+            () -> {
+              invocations.incrementAndGet();
+              return "'14.1'";
+            });
+    Tuple<String, ReplacementStatus> lazyResult =
+        lazyReplacer.replace("SELECT 'version()' /* version() */");
+    assertEquals("SELECT 'version()' /* version() */", lazyResult.x());
+    assertEquals(ReplacementStatus.CONTINUE, lazyResult.y());
+    assertEquals(0, invocations.get());
   }
 }
