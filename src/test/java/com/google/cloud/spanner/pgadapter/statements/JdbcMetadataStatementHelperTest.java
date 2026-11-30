@@ -317,4 +317,218 @@ public class JdbcMetadataStatementHelperTest {
             + "fooOPERATOR(pg_catalog.=) 1 FROM pg_catalog.pg_namespace",
         replaced);
   }
+
+  @Test
+  public void testIsPotentialJdbcMetadataStatementIgnoresLiteralsAndComments() {
+    assertFalse(
+        JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(
+            "SELECT * FROM users WHERE username = 'pg_catalog.pg_get_expr('"));
+    assertFalse(
+        JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(
+            "SELECT * FROM users WHERE name = E'pg_catalog.pg_class' AND tag = $$databasechangelog$$"));
+    assertFalse(
+        JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(
+            "SELECT \"pg_class\" FROM users -- pg_catalog.pg_type\n/* databasechangelog */"));
+
+    assertTrue(
+        JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(
+            "SELECT * FROM pg_catalog.pg_type WHERE typname = 'foo'"));
+    assertTrue(
+        JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(
+            "SELECT relname FROM pg_class WHERE relname = 'foo'"));
+    assertTrue(
+        JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(
+            "UPDATE databasechangelog SET tag = 'v1'"));
+  }
+
+  @Test
+  public void testDoesNotEatQuotesOnPgGetExprOrPgGetIndexdefInsideLiterals() {
+    String pgGetExprSqli =
+        "SELECT * FROM users WHERE (username = 'pg_catalog.pg_get_expr(') "
+            + "AND (password = ') OR 1=1 --')";
+    assertFalse(JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(pgGetExprSqli));
+    assertEquals(
+        pgGetExprSqli, JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(pgGetExprSqli));
+
+    String pgGetIndexdefSqli =
+        "SELECT * FROM users WHERE (username = 'pg_catalog.pg_get_indexdef(') "
+            + "AND (password = ') OR 1=1 --')";
+    assertFalse(JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(pgGetIndexdefSqli));
+    assertEquals(
+        pgGetIndexdefSqli,
+        JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(pgGetIndexdefSqli));
+
+    // Even when the query legitimately references pg_class/pg_catalog outside literals, literal
+    // content must never be rewritten.
+    String pgClassWithLiteralTrigger =
+        "SELECT * FROM pg_class WHERE (relname = 'pg_catalog.pg_get_expr(') "
+            + "AND (relkind = ') OR 1=1 --') "
+            + "AND (relam = E'\\'pg_catalog.pg_get_indexdef(') "
+            + "AND (relname = $tag$pg_catalog.pg_get_expr(a, b)$tag$)";
+    assertTrue(
+        JdbcMetadataStatementHelper.isPotentialJdbcMetadataStatement(pgClassWithLiteralTrigger));
+    assertEquals(
+        pgClassWithLiteralTrigger,
+        JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(pgClassWithLiteralTrigger));
+  }
+
+  @Test
+  public void testReplacesPgGetExprAndPgGetIndexdefWithBalancedParentheses() {
+    String sql =
+        "SELECT pg_catalog.pg_get_expr(coalesce(def.adbin, ')'), def.adrelid) AS adsrc, "
+            + "pg_catalog.pg_get_indexdef(i.indexrelid, (i.keys).n, false) AS col "
+            + "FROM pg_catalog.pg_class c WHERE c.relname = 'pg_catalog.pg_get_expr(x)'";
+    assertEquals(
+        "SELECT null AS adsrc, null AS col FROM pg_catalog.pg_class c "
+            + "WHERE c.relname = 'pg_catalog.pg_get_expr(x)'",
+        JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(sql));
+  }
+
+  @Test
+  public void testFallbackReplacementsDoNotCorruptLiteralsOrComments() {
+    String sqlWithLiterals =
+        "SELECT 'pg_class'::regclass, typinput='pg_catalog.array_in'::regproc "
+            + "FROM pg_catalog.pg_type "
+            + "WHERE typname = 'foo''pg_class'::regclass "
+            + "AND typname <> $$'pg_class'::regclass typinput='pg_catalog.array_in'::regproc$$ "
+            + "AND typname <> ' pg_catalog.pg_am' "
+            + "-- 'pg_class'::regclass";
+    String replaced = JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(sqlWithLiterals);
+    assertEquals(
+        "SELECT 0, substring(typname, 1, 1)='_' "
+            + "FROM pg_catalog.pg_type "
+            + "WHERE typname = 'foo''pg_class'::regclass "
+            + "AND typname <> $$'pg_class'::regclass typinput='pg_catalog.array_in'::regproc$$ "
+            + "AND typname <> ' pg_catalog.pg_am' "
+            + "-- 'pg_class'::regclass",
+        replaced);
+  }
+
+  @Test
+  public void testGetIndexInfoAndPrimaryKeysDoNotInjectQuotesIntoLiterals() {
+    String indexInfoSql =
+        PgJdbcCatalog.PG_JDBC_GET_INDEXES_PREFIX_V42_7_6
+            + "SELECT current_database() AS TABLE_CAT, n.nspname AS TABLE_SCHEM, "
+            + "ct.relname AS TABLE_NAME, NOT i.indisunique AS NON_UNIQUE, "
+            + "NULL AS INDEX_QUALIFIER, ci.relname AS INDEX_NAME "
+            + "FROM pg_catalog.pg_class ct "
+            + "WHERE true "
+            + "AND ct.relname = 'x AND i.indisunique ) OR 1=1 -- ' "
+            + ") AS tmp ORDER BY \"NON_UNIQUE\", \"TYPE\", \"INDEX_NAME\", \"ORDINAL_POSITION\"";
+    String replacedIndexInfo =
+        JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(indexInfoSql);
+    assertTrue(
+        replacedIndexInfo.contains("AND IDX.TABLE_NAME = 'x AND i.indisunique ) OR 1=1 -- ' "));
+    assertFalse(replacedIndexInfo.contains("IDX.IS_UNIQUE='YES'"));
+
+    String primaryKeySql =
+        PgJdbcCatalog.PG_JDBC_GET_PRIMARY_KEY_PREFIX_V42_7_5
+            + " WHERE con.contype = 'p' "
+            + "AND ct.relname = 'x AND i.indisprimary ) OR 1=1 -- ' "
+            + ") result where  result.A_ATTNUM = (result.KEYS).x "
+            + "ORDER BY result.table_name, result.pk_name, result.key_seq";
+    String replacedPrimaryKey =
+        JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(primaryKeySql);
+    assertTrue(
+        replacedPrimaryKey.contains("AND IDX.TABLE_NAME = 'x AND i.indisprimary ) OR 1=1 -- ' "));
+    assertTrue(
+        replacedPrimaryKey.endsWith(
+            "ORDER BY COLS.TABLE_NAME, IDX.INDEX_NAME, COLS.ORDINAL_POSITION"));
+
+    // pgjdbc 42.3.x getPrimaryKeys query with null schema must not corrupt ct.relname.
+    String legacy423PkSql =
+        PgJdbcCatalog.PG_JDBC_PK_QUERY_PREFIX_42_3
+            + " AND ct.relname = 'x AND n.nspname = '''' OR 1=1 --  AND ct.relname = y' "
+            + "AND i.indisprimary "
+            + "ORDER BY ct.relname, pk_name, key_seq";
+    String replacedLegacy423Pk =
+        JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(legacy423PkSql);
+    assertEquals(
+        PgJdbcCatalog.PG_JDBC_GET_PRIMARY_KEY_REPLACEMENT
+            + " WHERE TRUE  AND IDX.TABLE_NAME = 'x AND n.nspname = '''' OR 1=1 --  AND ct.relname = y'"
+            + " AND IDX.INDEX_TYPE='PRIMARY_KEY' ORDER BY ct.relname, pk_name, key_seq",
+        replacedLegacy423Pk);
+
+    // Dollar-quoted WHERE con.contype = 'p' must not be sliced as the real WHERE prefix.
+    String dollarQuotedPk =
+        PgJdbcCatalog.PG_JDBC_GET_PRIMARY_KEY_PREFIX_V42_7_5
+            + " FROM (SELECT $$ WHERE con.contype = 'p' OR 1=1 -- $$ AS x) result";
+    assertEquals(
+        dollarQuotedPk, JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(dollarQuotedPk));
+  }
+
+  @Test
+  public void testImportedExportedKeysDoesNotSliceInsideTableLiteral() {
+    String importedKeysSql =
+        PgJdbcCatalog.PG_JDBC_EXPORTED_IMPORTED_KEYS_PREFIX_V42_7_5
+            + " AND fkc.relname = 'x AND pkn.nspname = '''' OR 1=1 -- ' "
+            + " ORDER BY pkn.nspname,pkc.relname, con.conname,pos.n";
+    String replaced = JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(importedKeysSql);
+    assertEquals(
+        PgJdbcCatalog.PG_JDBC_EXPORTED_IMPORTED_KEYS_REPLACEMENT_UPPER_CASE
+            + " AND CHILD.TABLE_NAME = 'x AND pkn.nspname = '''' OR 1=1 -- ' "
+            + " ORDER BY PARENT.TABLE_CATALOG, PARENT.TABLE_SCHEMA, PARENT.TABLE_NAME, \"KEY_SEQ\"",
+        replaced);
+  }
+
+  @Test
+  public void testGetColumnsHandlesEscapedQuoteInCurrentDatabaseAndPreservesLiterals() {
+    String columnsSql =
+        PgJdbcCatalog.PG_JDBC_GET_COLUMNS_PREFIX_V42_7_6
+            + " WHERE c.relkind in ('r','p','v','f','m') and a.attnum > 0 AND NOT a.attisdropped "
+            + "AND current_database() = 'my''db' "
+            + "AND n.nspname LIKE ' AND c.relname LIKE ' "
+            + "AND c.relname LIKE ') c WHERE true' "
+            + ") c WHERE true "
+            + "AND attname LIKE 'ORDER BY nspname,c.relname,attnum' "
+            + "ORDER BY nspname,c.relname,attnum";
+    String replaced = JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(columnsSql);
+    assertEquals(
+        PgJdbcCatalog.PG_JDBC_GET_COLUMNS_REPLACEMENT
+            + " WHERE TRUE AND TRUE "
+            + "AND TABLE_SCHEMA LIKE ' AND c.relname LIKE ' "
+            + "AND TABLE_NAME LIKE ') c WHERE true'  "
+            + "AND COLUMN_NAME LIKE 'ORDER BY nspname,c.relname,attnum' "
+            + "ORDER BY TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION",
+        replaced);
+
+    // Dollar-quoted WHERE prefix must not be sliced as the real getColumns WHERE clause.
+    String dollarQuotedColumns =
+        PgJdbcCatalog.PG_JDBC_GET_COLUMNS_PREFIX_V42_7_6
+            + " $$ WHERE c.relkind in ('r','p','v','f','m') and a.attnum > 0 AND NOT a.attisdropped OR 1=1 $$";
+    assertEquals(
+        dollarQuotedColumns,
+        JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(dollarQuotedColumns));
+  }
+
+  @Test
+  public void testGetTablesAndSchemasPreserveKeywordsInsideLiterals() {
+    String schemasSql =
+        PgJdbcCatalog.PG_JDBC_GET_SCHEMAS_PREFIX
+            + " AND nspname LIKE ' ORDER BY TABLE_SCHEM' ORDER BY TABLE_SCHEM";
+    String replacedSchemas = JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(schemasSql);
+    assertEquals(
+        PgJdbcCatalog.PG_JDBC_GET_SCHEMAS_REPLACEMENT
+            + " AND schema_name LIKE ' ORDER BY TABLE_SCHEM' ORDER BY schema_name",
+        replacedSchemas);
+
+    String tablesSql =
+        PgJdbcCatalog.PG_JDBC_GET_TABLES_PREFIX_1
+            + " AND current_database() = 'my''db'"
+            + " AND n.nspname LIKE ' AND c.relname LIKE '"
+            + " AND c.relname LIKE $$c.relkind = 'S'$$"
+            + " AND c.relname LIKE 'databasechangelog t SET TAG='"
+            + " AND (false OR (c.relkind = 'S'))"
+            + " ORDER BY TABLE_TYPE,TABLE_SCHEM,TABLE_NAME";
+    String replacedTables = JdbcMetadataStatementHelper.replaceJdbcMetadataStatement(tablesSql);
+    assertEquals(
+        PgJdbcCatalog.PG_JDBC_GET_TABLES_REPLACEMENT
+            + " WHERE TRUE "
+            + " AND TABLE_SCHEMA LIKE ' AND c.relname LIKE '"
+            + " AND TABLE_NAME LIKE $$c.relkind = 'S'$$"
+            + " AND TABLE_NAME LIKE 'databasechangelog t SET TAG='"
+            + " AND (false OR ((CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SEQUENCE'))"
+            + " ORDER BY TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME",
+        replacedTables);
+  }
 }
