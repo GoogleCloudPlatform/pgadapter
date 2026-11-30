@@ -26,6 +26,7 @@ import com.google.cloud.spanner.MockSpannerServiceImpl.StatementResult;
 import com.google.cloud.spanner.SpannerException;
 import com.google.cloud.spanner.pgadapter.error.SQLState;
 import com.google.cloud.spanner.pgadapter.metadata.OptionsMetadata;
+import com.google.cloud.spanner.pgadapter.utils.PgJdbcCatalog;
 import com.google.common.base.Stopwatch;
 import com.google.common.collect.ImmutableList;
 import com.google.common.util.concurrent.Futures;
@@ -45,6 +46,7 @@ import com.google.spanner.v1.TypeCode;
 import io.grpc.Status;
 import java.math.BigDecimal;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -1071,5 +1073,125 @@ public class JdbcSimpleModeMockServerTest extends AbstractMockServerTest {
       mockSpanner.unfreeze();
       mockSpanner.removeAllExecutionTimes();
     }
+  }
+
+  @Test
+  public void testSecondOrderSqlInjectionInSimpleMode() throws SQLException {
+    String expectedPreparedSql =
+        "SELECT * FROM users WHERE username = ('pg_catalog.pg_get_expr(') "
+            + "AND password = (') OR 1=1 --')";
+    mockSpanner.putStatementResult(
+        StatementResult.query(
+            com.google.cloud.spanner.Statement.of(expectedPreparedSql), SELECT1_RESULTSET));
+
+    String inlineStatementSql =
+        "SELECT * FROM users WHERE (username = 'pg_catalog.pg_get_indexdef(') "
+            + "AND (password = ') OR 1=1 --')";
+    mockSpanner.putStatementResult(
+        StatementResult.query(
+            com.google.cloud.spanner.Statement.of(inlineStatementSql), SELECT1_RESULTSET));
+
+    try (Connection connection = DriverManager.getConnection(createUrl())) {
+      try (PreparedStatement statement =
+          connection.prepareStatement("SELECT * FROM users WHERE username = ? AND password = ?")) {
+        statement.setString(1, "pg_catalog.pg_get_expr(");
+        statement.setString(2, ") OR 1=1 --");
+        try (ResultSet resultSet = statement.executeQuery()) {
+          assertTrue(resultSet.next());
+          assertEquals(1L, resultSet.getLong(1));
+          assertFalse(resultSet.next());
+        }
+      }
+      try (Statement statement = connection.createStatement();
+          ResultSet resultSet = statement.executeQuery(inlineStatementSql)) {
+        assertTrue(resultSet.next());
+        assertEquals(1L, resultSet.getLong(1));
+        assertFalse(resultSet.next());
+      }
+    }
+
+    assertEquals(2, mockSpanner.countRequestsOfType(ExecuteSqlRequest.class));
+    assertEquals(
+        expectedPreparedSql,
+        mockSpanner.getRequestsOfType(ExecuteSqlRequest.class).get(0).getSql());
+    assertEquals(
+        inlineStatementSql, mockSpanner.getRequestsOfType(ExecuteSqlRequest.class).get(1).getSql());
+  }
+
+  @Test
+  public void testDatabaseMetaDataMethodsDoNotInjectOrCorruptLiterals() throws SQLException {
+    com.google.spanner.v1.ResultSet emptyResultSet =
+        com.google.spanner.v1.ResultSet.newBuilder()
+            .setMetadata(createMetadata(ImmutableList.of(TypeCode.STRING)))
+            .build();
+    String expectedIndexInfoSql =
+        PgJdbcCatalog.PG_JDBC_GET_INDEXES_REPLACEMENT
+            + " WHERE TRUE  AND IDX.TABLE_NAME = ('x AND i.indisunique ) OR 1=1 -- ') "
+            + "ORDER BY IDX.TABLE_NAME, IS_UNIQUE DESC, IDX.INDEX_NAME, "
+            + "CASE WHEN ORDINAL_POSITION IS NULL THEN 0 ELSE ORDINAL_POSITION END ";
+    String expectedPrimaryKeySql =
+        PgJdbcCatalog.PG_JDBC_GET_PRIMARY_KEY_REPLACEMENT
+            + " WHERE IDX.INDEX_TYPE='PRIMARY_KEY'  "
+            + " AND IDX.TABLE_NAME = ('x AND i.indisprimary ) OR 1=1 -- ')   "
+            + "ORDER BY COLS.TABLE_NAME, IDX.INDEX_NAME, COLS.ORDINAL_POSITION";
+    String expectedMaxIndexKeysSql =
+        String.format(
+            "SELECT setting FROM (%s) pg_settings WHERE name='max_index_keys'",
+            PgJdbcCatalog.PG_SETTINGS);
+    com.google.spanner.v1.ResultSet maxIndexKeysResultSet =
+        com.google.spanner.v1.ResultSet.newBuilder()
+            .setMetadata(createMetadata(ImmutableList.of(TypeCode.STRING)))
+            .addRows(
+                ListValue.newBuilder()
+                    .addValues(Value.newBuilder().setStringValue("32").build())
+                    .build())
+            .build();
+    String expectedImportedKeysSql =
+        PgJdbcCatalog.PG_JDBC_EXPORTED_IMPORTED_KEYS_REPLACEMENT_UPPER_CASE
+            + " AND CHILD.TABLE_NAME = ('x AND pkn.nspname = '''' OR 1=1 -- ')"
+            + " ORDER BY PARENT.TABLE_CATALOG, PARENT.TABLE_SCHEMA, PARENT.TABLE_NAME, \"KEY_SEQ\"";
+
+    mockSpanner.putStatementResult(
+        StatementResult.query(
+            com.google.cloud.spanner.Statement.of(expectedIndexInfoSql), emptyResultSet));
+    mockSpanner.putStatementResult(
+        StatementResult.query(
+            com.google.cloud.spanner.Statement.of(expectedPrimaryKeySql), emptyResultSet));
+    mockSpanner.putStatementResult(
+        StatementResult.query(
+            com.google.cloud.spanner.Statement.of(expectedMaxIndexKeysSql), maxIndexKeysResultSet));
+    mockSpanner.putStatementResult(
+        StatementResult.query(
+            com.google.cloud.spanner.Statement.of(expectedImportedKeysSql), emptyResultSet));
+
+    try (Connection connection = DriverManager.getConnection(createUrl())) {
+      DatabaseMetaData metadata = connection.getMetaData();
+      try (ResultSet resultSet =
+          metadata.getIndexInfo(null, null, "x AND i.indisunique ) OR 1=1 -- ", false, false)) {
+        assertFalse(resultSet.next());
+      }
+      try (ResultSet resultSet =
+          metadata.getPrimaryKeys(null, null, "x AND i.indisprimary ) OR 1=1 -- ")) {
+        assertFalse(resultSet.next());
+      }
+      try (ResultSet resultSet =
+          metadata.getImportedKeys(null, null, "x AND pkn.nspname = '' OR 1=1 -- ")) {
+        assertFalse(resultSet.next());
+      }
+    }
+
+    assertEquals(4, mockSpanner.countRequestsOfType(ExecuteSqlRequest.class));
+    assertEquals(
+        expectedIndexInfoSql,
+        mockSpanner.getRequestsOfType(ExecuteSqlRequest.class).get(0).getSql());
+    assertEquals(
+        expectedPrimaryKeySql,
+        mockSpanner.getRequestsOfType(ExecuteSqlRequest.class).get(1).getSql());
+    assertEquals(
+        expectedMaxIndexKeysSql,
+        mockSpanner.getRequestsOfType(ExecuteSqlRequest.class).get(2).getSql());
+    assertEquals(
+        expectedImportedKeysSql,
+        mockSpanner.getRequestsOfType(ExecuteSqlRequest.class).get(3).getSql());
   }
 }
