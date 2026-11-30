@@ -132,6 +132,52 @@ public class PgCatalog {
               new TableOrIndexName(null, "pg_partitioned_table"))
           .build();
 
+  private static final Pattern PG_CATALOG_OPERATOR_OR_VISIBILITY_CHECK_PATTERN =
+      Pattern.compile(
+          "\\b(?:OPERATOR\\s*\\(\\s*pg_catalog\\.|(?:pg_catalog\\.)?(?:pg_type_is_visible|pg_is_other_temp_schema)\\s*\\()",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PG_TYPE_IS_VISIBLE_PATTERN =
+      Pattern.compile(
+          "\\b(?:pg_catalog\\.)?pg_type_is_visible\\s*\\(([^()'\";]+)\\)",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PG_IS_OTHER_TEMP_SCHEMA_PATTERN =
+      Pattern.compile(
+          "\\b(?:pg_catalog\\.)?pg_is_other_temp_schema\\s*\\([^()'\";]+\\)",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PG_CATALOG_OPERATOR_PATTERN =
+      Pattern.compile(
+          "\\bOPERATOR\\s*\\(\\s*pg_catalog\\.(=|<>|!=|<|<=|>|>=|~|!~|\\|\\|)\\s*\\)",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PG_CATALOG_LIKE_OPERATOR_PATTERN =
+      Pattern.compile(
+          "\\s*\\bOPERATOR\\s*\\(\\s*pg_catalog\\.~~\\s*\\)\\s*", Pattern.CASE_INSENSITIVE);
+  private static final Pattern PG_CATALOG_NOT_LIKE_OPERATOR_PATTERN =
+      Pattern.compile(
+          "\\s*\\bOPERATOR\\s*\\(\\s*pg_catalog\\.!~~\\s*\\)\\s*", Pattern.CASE_INSENSITIVE);
+
+  static String normalizePgCatalogOperators(String segment) {
+    String replaced = PG_CATALOG_OPERATOR_PATTERN.matcher(segment).replaceAll("$1");
+    replaced = PG_CATALOG_LIKE_OPERATOR_PATTERN.matcher(replaced).replaceAll(" LIKE ");
+    return PG_CATALOG_NOT_LIKE_OPERATOR_PATTERN.matcher(replaced).replaceAll(" NOT LIKE ");
+  }
+
+  private static Tuple<String, ReplacementStatus> replacePgCatalogFunctionsAndOperators(
+      String sql) {
+    if (!PG_CATALOG_OPERATOR_OR_VISIBILITY_CHECK_PATTERN.matcher(sql).find()) {
+      return Tuple.of(sql, ReplacementStatus.CONTINUE);
+    }
+    return Tuple.of(
+        SimpleParser.replaceOutsideLiteralsAndComments(
+            sql,
+            segment -> {
+              String replaced =
+                  PG_TYPE_IS_VISIBLE_PATTERN.matcher(segment).replaceAll("($1 is not null)");
+              replaced = PG_IS_OTHER_TEMP_SCHEMA_PATTERN.matcher(replaced).replaceAll("false");
+              return normalizePgCatalogOperators(replaced);
+            }),
+        ReplacementStatus.CONTINUE);
+  }
+
   private static final ImmutableList<QueryPartReplacer> DEFAULT_FUNCTION_REPLACEMENTS =
       ImmutableList.of(
           RegexQueryPartReplacer.replace(
@@ -139,6 +185,7 @@ public class PgCatalog {
               Suppliers.ofInstance("true")),
           RegexQueryPartReplacer.replace(
               Pattern.compile("pg_table_is_visible\\s*\\(.+\\)"), Suppliers.ofInstance("true")),
+          PgCatalog::replacePgCatalogFunctionsAndOperators,
           RegexQueryPartReplacer.replace(
               Pattern.compile("=\\s*ANY\\s*\\(current_schemas\\(\\s*true\\s*\\)\\)"),
               Suppliers.ofInstance(" IN ('pg_catalog', 'public')")),

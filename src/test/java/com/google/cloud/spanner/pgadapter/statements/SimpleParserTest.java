@@ -17,6 +17,7 @@ package com.google.cloud.spanner.pgadapter.statements;
 import static com.google.cloud.spanner.pgadapter.statements.SimpleParser.QuotedString.unescapeQuotedStringValue;
 import static com.google.cloud.spanner.pgadapter.statements.SimpleParser.addLimitIfParameterizedOffset;
 import static com.google.cloud.spanner.pgadapter.statements.SimpleParser.parseCommand;
+import static com.google.cloud.spanner.pgadapter.statements.SimpleParser.replaceOutsideLiteralsAndComments;
 import static com.google.cloud.spanner.pgadapter.statements.SimpleParser.unquoteOrFoldIdentifier;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -1012,5 +1013,131 @@ public class SimpleParserTest {
     assertNull(new SimpleParser("").readIntegerLiteral());
     assertNull(new SimpleParser("+-1").readIntegerLiteral());
     assertNull(new SimpleParser("-+1").readIntegerLiteral());
+  }
+
+  @Test
+  public void testReplaceOutsideLiteralsAndComments_singleAndDoubleQuotes() {
+    assertEquals(
+        "", replaceOutsideLiteralsAndComments("", segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select bar from bar",
+        replaceOutsideLiteralsAndComments(
+            "select foo from foo", segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select 'foo', 'foo''foo', \"foo\", \"foo\"\"foo\", bar from bar",
+        replaceOutsideLiteralsAndComments(
+            "select 'foo', 'foo''foo', \"foo\", \"foo\"\"foo\", foo from foo",
+            segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select bar where a = 'foo'' and b = ' and c = 'foo'",
+        replaceOutsideLiteralsAndComments(
+            "select foo where a = 'foo'' and b = ' and c = 'foo'",
+            segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select longer_name, 'foo', longer_name",
+        replaceOutsideLiteralsAndComments(
+            "select foo, 'foo', foo", segment -> segment.replace("foo", "longer_name")));
+  }
+
+  @Test
+  public void testReplaceOutsideLiteralsAndComments_escapeStringsAndIdentifiersEndingInE() {
+    assertEquals(
+        "select E'foo\\'foo', e'foo\\\\foo', bar",
+        replaceOutsideLiteralsAndComments(
+            "select E'foo\\'foo', e'foo\\\\foo', foo", segment -> segment.replace("foo", "bar")));
+    // Ensure 'like' + '...' (ending in 'e' before quote) is NOT parsed as an E'...' escape string.
+    assertEquals(
+        "select bar where col like'foo\\' and bar = 'foo' and col LIKE'foo\\' and bar = 1",
+        replaceOutsideLiteralsAndComments(
+            "select foo where col like'foo\\' and foo = 'foo' and col LIKE'foo\\' and foo = 1",
+            segment -> segment.replace("foo", "bar")));
+  }
+
+  @Test
+  public void testReplaceOutsideLiteralsAndComments_dollarQuotedStringsAndParameters() {
+    assertEquals(
+        "select $$foo$$, $tag$foo $other$ foo$tag$, bar where id = $1 and name = $2",
+        replaceOutsideLiteralsAndComments(
+            "select $$foo$$, $tag$foo $other$ foo$tag$, foo where id = $1 and name = $2",
+            segment -> segment.replace("foo", "bar")));
+    // False-start '$' expressions that are not $tag$...$tag$ dollar quotes must still be rewritten.
+    assertEquals(
+        "select $a + $b, bar",
+        replaceOutsideLiteralsAndComments(
+            "select $a + $b, foo", segment -> segment.replace("foo", "bar")));
+  }
+
+  @Test
+  public void testReplaceOutsideLiteralsAndComments_comments() {
+    assertEquals(
+        "select bar -- foo\n, /* foo /* nested foo */ foo */ bar -- foo EOF",
+        replaceOutsideLiteralsAndComments(
+            "select foo -- foo\n, /* foo /* nested foo */ foo */ foo -- foo EOF",
+            segment -> segment.replace("foo", "bar")));
+  }
+
+  @Test
+  public void testReplaceOutsideLiteralsAndComments_unclosedLiteralsAndComments() {
+    assertEquals(
+        "select bar, 'unclosed foo",
+        replaceOutsideLiteralsAndComments(
+            "select foo, 'unclosed foo", segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select bar, \"unclosed foo",
+        replaceOutsideLiteralsAndComments(
+            "select foo, \"unclosed foo", segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select bar, /* unclosed foo",
+        replaceOutsideLiteralsAndComments(
+            "select foo, /* unclosed foo", segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select bar, $tag$unclosed foo",
+        replaceOutsideLiteralsAndComments(
+            "select foo, $tag$unclosed foo", segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select bar, $tag$",
+        replaceOutsideLiteralsAndComments(
+            "select foo, $tag$", segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select bar, E'unclosed\\' foo",
+        replaceOutsideLiteralsAndComments(
+            "select foo, E'unclosed\\' foo", segment -> segment.replace("foo", "bar")));
+  }
+
+  @Test
+  public void testReplaceOutsideLiteralsAndComments_additionalEdgeCases() {
+    assertNull(replaceOutsideLiteralsAndComments(null, segment -> segment.replace("foo", "bar")));
+    assertEquals(
+        "select x, 'foo', x",
+        replaceOutsideLiteralsAndComments("select foo, 'foo', foo", s -> s.replace("foo", "x")));
+    assertEquals(
+        "E'foo\\'foo' bar",
+        replaceOutsideLiteralsAndComments("E'foo\\'foo' foo", s -> s.replace("foo", "bar")));
+    assertEquals(
+        "select $a$foo$$a$, bar",
+        replaceOutsideLiteralsAndComments("select $a$foo$$a$, foo", s -> s.replace("foo", "bar")));
+    // Identifier containing '$' must not be treated as a dollar-quoted literal.
+    assertEquals(
+        "select col$a$bar$a$ from bar",
+        replaceOutsideLiteralsAndComments(
+            "select col$a$foo$a$ from foo", s -> s.replace("foo", "bar")));
+    assertEquals(
+        "select bar, e",
+        replaceOutsideLiteralsAndComments("select foo, e", s -> s.replace("foo", "bar")));
+    assertEquals(
+        "select bar, $",
+        replaceOutsideLiteralsAndComments("select foo, $", s -> s.replace("foo", "bar")));
+    assertEquals(
+        "select $ + $, bar",
+        replaceOutsideLiteralsAndComments("select $ + $, foo", s -> s.replace("foo", "bar")));
+    assertEquals(
+        "select E'foo''foo', E'\\\\', bar",
+        replaceOutsideLiteralsAndComments(
+            "select E'foo''foo', E'\\\\', foo", s -> s.replace("foo", "bar")));
+    assertEquals(
+        "select 123e'foo\\' and bar = 1, col_e'foo\\' and bar = 2",
+        replaceOutsideLiteralsAndComments(
+            "select 123e'foo\\' and foo = 1, col_e'foo\\' and foo = 2",
+            s -> s.replace("foo", "bar")));
   }
 }
