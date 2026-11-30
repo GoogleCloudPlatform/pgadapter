@@ -15,9 +15,9 @@
 package com.google.cloud.spanner.pgadapter.utils;
 
 import com.google.cloud.Tuple;
+import com.google.cloud.spanner.pgadapter.statements.SqlRewriter;
 import com.google.common.base.Suppliers;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -80,12 +80,11 @@ public class RegexQueryPartReplacer implements QueryPartReplacer {
 
   @Override
   public Tuple<String, ReplacementStatus> replace(String sql) {
-    Matcher matcher = pattern.matcher(sql);
-    if (matcher.find()) {
-      if (replaceEntireStatement) {
-        return Tuple.of(replacement.get(), replacementStatus);
-      }
-      return Tuple.of(matcher.replaceAll(replacement.get()), replacementStatus);
+    Tuple<Boolean, String> result =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            pattern, sql, replacement, replaceEntireStatement);
+    if (Boolean.TRUE.equals(result.x())) {
+      return Tuple.of(result.y(), replacementStatus);
     }
     return Tuple.of(sql, ReplacementStatus.CONTINUE);
   }
