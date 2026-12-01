@@ -225,65 +225,14 @@ public class ArraysMockServerTest extends AbstractMockServerTest {
     try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
         DataInputStream inputStream = new DataInputStream(socket.getInputStream());
         DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
-      outputStream.writeInt(29);
-      outputStream.writeInt(StartupMessage.PROTOCOL_VERSION_3_0_IDENTIFIER);
-      outputStream.writeBytes("user");
-      outputStream.writeByte(0);
-      outputStream.writeBytes("foo");
-      outputStream.writeByte(0);
-      outputStream.writeBytes("database");
-      outputStream.writeByte(0);
-      outputStream.writeBytes("d");
-      outputStream.writeByte(0);
-      outputStream.writeByte(0);
-      outputStream.flush();
+      sendStartup(inputStream, outputStream);
+      sendParse(outputStream, sql, Oid.INT8_ARRAY);
 
-      while (true) {
-        byte message = inputStream.readByte();
-        int length = inputStream.readInt();
-        inputStream.readFully(new byte[length - 4]);
-        if (message == 'Z') {
-          break;
-        }
-      }
-
-      // 1. Parse message: Parse("", sql, [Oid.INT8_ARRAY])
-      byte[] sqlBytes = sql.getBytes(StandardCharsets.UTF_8);
-      outputStream.writeByte('P');
-      outputStream.writeInt(4 + 1 + sqlBytes.length + 1 + 2 + 4);
-      outputStream.writeByte(0); // unnamed statement
-      outputStream.write(sqlBytes);
-      outputStream.writeByte(0);
-      outputStream.writeShort(1); // 1 parameter type
-      outputStream.writeInt(Oid.INT8_ARRAY);
-
-      // 2. Bind message: Bind("", "", [format=1 (binary)], [12-byte empty array], [resultFormat=0])
       byte[] emptyArrayBytes = new byte[12];
       ByteConverter.int4(emptyArrayBytes, 0, 0); // 0 dimensions
       ByteConverter.int4(emptyArrayBytes, 4, 0); // null flag = 0
       ByteConverter.int4(emptyArrayBytes, 8, Oid.INT8); // oid = 20 (INT8)
-
-      outputStream.writeByte('B');
-      outputStream.writeInt(4 + 1 + 1 + 2 + 2 + 2 + 4 + emptyArrayBytes.length + 2);
-      outputStream.writeByte(0); // unnamed portal
-      outputStream.writeByte(0); // unnamed statement
-      outputStream.writeShort(1); // 1 format code
-      outputStream.writeShort(1); // binary format
-      outputStream.writeShort(1); // 1 parameter
-      outputStream.writeInt(emptyArrayBytes.length);
-      outputStream.write(emptyArrayBytes);
-      outputStream.writeShort(0); // 0 result format codes (default text)
-
-      // 3. Execute message: Execute("", 0)
-      outputStream.writeByte('E');
-      outputStream.writeInt(4 + 1 + 4);
-      outputStream.writeByte(0); // unnamed portal
-      outputStream.writeInt(0); // fetch all
-
-      // 4. Sync message
-      outputStream.writeByte('S');
-      outputStream.writeInt(4);
-      outputStream.flush();
+      sendBindExecuteSync(outputStream, emptyArrayBytes);
 
       // Read responses: ParseComplete ('1'), BindComplete ('2'), DataRow ('D'), CommandComplete
       // ('C'), ReadyForQuery ('Z')
@@ -305,6 +254,136 @@ public class ArraysMockServerTest extends AbstractMockServerTest {
       assertEquals(5, inputStream.readInt());
       assertEquals('I', inputStream.readByte());
     }
+  }
+
+  @Test
+  public void testBindNestedAndMismatchedBinaryArrayViaWireProtocol() throws Exception {
+    String sql = "SELECT 1 WHERE $1 = '{}'::bigint[]";
+
+    // Construct a nested binary array payload (Oid.INT8_ARRAY inside Oid.INT8_ARRAY).
+    byte[] nestedArrayBytes = new byte[24 + 12];
+    ByteConverter.int4(nestedArrayBytes, 0, 1); // dimensions = 1
+    ByteConverter.int4(nestedArrayBytes, 4, 0); // null flag = 0
+    ByteConverter.int4(nestedArrayBytes, 8, Oid.INT8_ARRAY); // nested array OID
+    ByteConverter.int4(nestedArrayBytes, 12, 1); // size = 1
+    ByteConverter.int4(nestedArrayBytes, 16, 1); // lower bound = 1
+    ByteConverter.int4(nestedArrayBytes, 20, 12); // inner array size
+    ByteConverter.int4(nestedArrayBytes, 24, 0); // inner dimensions = 0
+    ByteConverter.int4(nestedArrayBytes, 28, 0);
+    ByteConverter.int4(nestedArrayBytes, 32, Oid.INT8);
+
+    try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+      sendStartup(inputStream, outputStream);
+      sendParse(outputStream, sql, Oid.INT8_ARRAY);
+      sendBindExecuteSync(outputStream, nestedArrayBytes);
+
+      // ParseComplete ('1'), BindComplete ('2'), ErrorResponse ('E'), ReadyForQuery ('Z')
+      assertEquals('1', inputStream.readByte());
+      assertEquals(4, inputStream.readInt());
+
+      assertEquals('2', inputStream.readByte());
+      assertEquals(4, inputStream.readInt());
+
+      assertEquals('E', inputStream.readByte());
+      int errorLength = inputStream.readInt();
+      byte[] errorBytes = new byte[errorLength - 4];
+      inputStream.readFully(errorBytes);
+      String errorPayload = new String(errorBytes, StandardCharsets.UTF_8);
+      assertTrue(errorPayload.contains("22023"));
+      assertTrue(errorPayload.contains("Unsupported array element type: " + Oid.INT8_ARRAY));
+
+      assertEquals('Z', inputStream.readByte());
+      assertEquals(5, inputStream.readInt());
+      assertEquals('I', inputStream.readByte());
+
+      // Connection should remain usable after the invalid parameter error.
+      byte[] mismatchedTextArray = new byte[24 + 4];
+      ByteConverter.int4(mismatchedTextArray, 0, 1);
+      ByteConverter.int4(mismatchedTextArray, 4, 0);
+      ByteConverter.int4(mismatchedTextArray, 8, Oid.TEXT);
+      ByteConverter.int4(mismatchedTextArray, 12, 1);
+      ByteConverter.int4(mismatchedTextArray, 16, 1);
+      ByteConverter.int4(mismatchedTextArray, 20, 4);
+      System.arraycopy("test".getBytes(StandardCharsets.UTF_8), 0, mismatchedTextArray, 24, 4);
+      sendBindExecuteSync(outputStream, mismatchedTextArray);
+
+      assertEquals('2', inputStream.readByte());
+      assertEquals(4, inputStream.readInt());
+
+      assertEquals('E', inputStream.readByte());
+      int secondErrorLength = inputStream.readInt();
+      byte[] secondErrorBytes = new byte[secondErrorLength - 4];
+      inputStream.readFully(secondErrorBytes);
+      String secondErrorPayload = new String(secondErrorBytes, StandardCharsets.UTF_8);
+      assertTrue(secondErrorPayload.contains("22023"));
+      assertTrue(secondErrorPayload.contains("does not match expected element OID"));
+
+      assertEquals('Z', inputStream.readByte());
+      assertEquals(5, inputStream.readInt());
+      assertEquals('I', inputStream.readByte());
+    }
+  }
+
+  private static void sendStartup(DataInputStream inputStream, DataOutputStream outputStream)
+      throws Exception {
+    outputStream.writeInt(29);
+    outputStream.writeInt(StartupMessage.PROTOCOL_VERSION_3_0_IDENTIFIER);
+    outputStream.writeBytes("user");
+    outputStream.writeByte(0);
+    outputStream.writeBytes("foo");
+    outputStream.writeByte(0);
+    outputStream.writeBytes("database");
+    outputStream.writeByte(0);
+    outputStream.writeBytes("d");
+    outputStream.writeByte(0);
+    outputStream.writeByte(0);
+    outputStream.flush();
+
+    while (true) {
+      byte message = inputStream.readByte();
+      int length = inputStream.readInt();
+      inputStream.readFully(new byte[length - 4]);
+      if (message == 'Z') {
+        break;
+      }
+    }
+  }
+
+  private static void sendParse(DataOutputStream outputStream, String sql, int parameterOid)
+      throws Exception {
+    byte[] sqlBytes = sql.getBytes(StandardCharsets.UTF_8);
+    outputStream.writeByte('P');
+    outputStream.writeInt(4 + 1 + sqlBytes.length + 1 + 2 + 4);
+    outputStream.writeByte(0); // unnamed statement
+    outputStream.write(sqlBytes);
+    outputStream.writeByte(0);
+    outputStream.writeShort(1); // 1 parameter type
+    outputStream.writeInt(parameterOid);
+  }
+
+  private static void sendBindExecuteSync(DataOutputStream outputStream, byte[] binaryParameter)
+      throws Exception {
+    outputStream.writeByte('B');
+    outputStream.writeInt(4 + 1 + 1 + 2 + 2 + 2 + 4 + binaryParameter.length + 2);
+    outputStream.writeByte(0); // unnamed portal
+    outputStream.writeByte(0); // unnamed statement
+    outputStream.writeShort(1); // 1 format code
+    outputStream.writeShort(1); // binary format
+    outputStream.writeShort(1); // 1 parameter
+    outputStream.writeInt(binaryParameter.length);
+    outputStream.write(binaryParameter);
+    outputStream.writeShort(0); // default text result format
+
+    outputStream.writeByte('E');
+    outputStream.writeInt(4 + 1 + 4);
+    outputStream.writeByte(0); // unnamed portal
+    outputStream.writeInt(0); // fetch all
+
+    outputStream.writeByte('S');
+    outputStream.writeInt(4);
+    outputStream.flush();
   }
 
   @Test
