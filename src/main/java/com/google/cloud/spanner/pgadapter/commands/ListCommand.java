@@ -24,11 +24,12 @@ public class ListCommand extends Command {
 
   private static final Pattern INPUT_REGEX =
       Pattern.compile(
-          "^SELECT\\s+d\\.datname as \"Name\",\n"
-              + "\\s*pg_catalog\\.pg_get_userbyid\\(d.datdba\\) as \"Owner\",\n"
-              + ".*"
-              + "\\s*pg_catalog\\.array_to_string\\(d\\.datacl, .*\\)(:? END)? AS \"Access privileges\"\n"
-              + "FROM (?:pg_catalog\\.)?pg_database d\n.*\n?"
+          "^SELECT\\s++d\\.datname as \"Name\",\n"
+              + "\\s*+pg_catalog\\.pg_get_userbyid\\(d\\.datdba\\) as \"Owner\",\n"
+              + "(?:(?!pg_catalog\\.array_to_string\\(d\\.datacl, ).)*+"
+              + "pg_catalog\\.array_to_string\\(d\\.datacl, [^)\\n]*+\\)(?: END)? AS \"Access privileges\"\n"
+              + "FROM (?:pg_catalog\\.)?pg_database d\n"
+              + "(?:(?!ORDER BY 1;?$)(?:[^\\n]*+\n))*+"
               + "ORDER BY 1;?$",
           Pattern.DOTALL);
 

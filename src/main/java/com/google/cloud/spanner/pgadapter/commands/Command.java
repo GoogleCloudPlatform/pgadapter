@@ -17,8 +17,11 @@ package com.google.cloud.spanner.pgadapter.commands;
 import com.google.api.core.InternalApi;
 import com.google.cloud.spanner.connection.Connection;
 import com.google.cloud.spanner.pgadapter.metadata.DynamicCommandMetadata;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
+import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -31,6 +34,22 @@ import org.json.simple.JSONObject;
  */
 @InternalApi
 public abstract class Command {
+
+  /**
+   * Maximum SQL length (in characters) eligible for psql meta-command matching. Legitimate psql
+   * meta-commands and tab-completion queries are well under 2 KB; bounding input length prevents
+   * oversized queries (including with user-supplied custom command metadata via -j) from spending
+   * excessive CPU in regex matching.
+   */
+  public static final int MAX_METADATA_COMMAND_LENGTH = 8192;
+
+  /**
+   * Caches parsed and pre-compiled {@link DynamicCommandMetadata} lists per metadata JSON object so
+   * regex patterns are not re-parsed and recompiled on every simple query. Uses {@code weakKeys()}
+   * for fast reference-identity lookups and automatic cleanup of discarded metadata objects.
+   */
+  private static final Cache<JSONObject, ImmutableList<DynamicCommandMetadata>>
+      DYNAMIC_COMMANDS_CACHE = CacheBuilder.newBuilder().weakKeys().maximumSize(16).build();
 
   protected Matcher matcher;
   protected String sql;
@@ -61,14 +80,23 @@ public abstract class Command {
    */
   public static List<Command> getCommands(
       String sql, Connection connection, JSONObject commandMetadataJSON) {
-    List<Command> commandList = new ArrayList<>();
+    if (sql.length() > MAX_METADATA_COMMAND_LENGTH) {
+      return Collections.emptyList();
+    }
 
-    for (DynamicCommandMetadata currentMetadata :
-        DynamicCommandMetadata.fromJSON(commandMetadataJSON)) {
+    ImmutableList<DynamicCommandMetadata> metadataList =
+        DYNAMIC_COMMANDS_CACHE.getIfPresent(commandMetadataJSON);
+    if (metadataList == null) {
+      metadataList = ImmutableList.copyOf(DynamicCommandMetadata.fromJSON(commandMetadataJSON));
+      DYNAMIC_COMMANDS_CACHE.put(commandMetadataJSON, metadataList);
+    }
+
+    List<Command> commandList = new ArrayList<>(metadataList.size() + 1);
+    for (DynamicCommandMetadata currentMetadata : metadataList) {
       commandList.add(new DynamicCommand(sql, currentMetadata));
     }
 
-    commandList.addAll(Arrays.asList(new ListCommand(sql), new InvalidMetaCommand(sql)));
+    commandList.add(new ListCommand(sql));
 
     return commandList;
   }

@@ -15,8 +15,10 @@
 package com.google.cloud.spanner.pgadapter.metadata;
 
 import com.google.api.core.InternalApi;
+import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.json.simple.JSONArray;
 import org.json.simple.JSONObject;
 
@@ -34,17 +36,20 @@ public class DynamicCommandMetadata {
   private static final String MATCHER_KEY = "matcher_array";
 
   private final String inputPattern;
+  private final Pattern compiledInputPattern;
   private final String outputPattern;
-  private final List<String> matcherOrder;
+  private final ImmutableList<String> matcherOrder;
 
   private DynamicCommandMetadata(JSONObject commandJSON) {
     this.inputPattern = getJSONString(commandJSON, INPUT_KEY);
+    this.compiledInputPattern = Pattern.compile(this.inputPattern);
     this.outputPattern = getJSONString(commandJSON, OUTPUT_KEY);
-    this.matcherOrder = new ArrayList<>();
+    ImmutableList.Builder<String> matcherOrderBuilder = ImmutableList.builder();
     for (Object arrayObject : getJSONArray(commandJSON, MATCHER_KEY)) {
       String argumentNumber = (String) arrayObject;
-      this.matcherOrder.add(argumentNumber);
+      matcherOrderBuilder.add(argumentNumber);
     }
+    this.matcherOrder = matcherOrderBuilder.build();
   }
 
   /**
@@ -104,6 +109,10 @@ public class DynamicCommandMetadata {
 
   public String getInputPattern() {
     return this.inputPattern;
+  }
+
+  public Pattern getCompiledInputPattern() {
+    return this.compiledInputPattern;
   }
 
   public String getOutputPattern() {
