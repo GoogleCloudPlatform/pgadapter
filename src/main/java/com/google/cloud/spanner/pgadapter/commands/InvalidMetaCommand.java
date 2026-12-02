@@ -24,7 +24,7 @@ import java.util.regex.Pattern;
 @InternalApi
 public class InvalidMetaCommand extends Command {
 
-  private static final Pattern INPUT_REGEX = Pattern.compile(".*pg_catalog.*");
+  private static final Pattern INPUT_REGEX = Pattern.compile("pg_catalog");
 
   InvalidMetaCommand(String sql) {
     super(sql);

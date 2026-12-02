@@ -139,6 +139,9 @@ public class SimpleQueryStatement {
   @VisibleForTesting
   static Statement translatePotentialMetadataCommand(
       Statement parsedStatement, ConnectionHandler connectionHandler) {
+    if (parsedStatement.getSql().length() > Command.MAX_METADATA_COMMAND_LENGTH) {
+      return parsedStatement;
+    }
     ExtendedQueryProtocolHandler queryProtocolHandler =
         connectionHandler.getExtendedQueryProtocolHandler();
     Tracer tracer = queryProtocolHandler.getTracer();
