@@ -1,0 +1,139 @@
+name: docker
+on:
+  push:
+    branches:
+      - postgresql-dialect
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  docker-images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Build Docker images
+        run: |
+          docker build . -f build/Dockerfile -t pgadapter:test
+          docker build . -f build/distroless/Dockerfile -t pgadapter-distroless:test
+          docker build . -f build/emulator/Dockerfile \
+            --build-arg PGADAPTER_IMAGE=pgadapter:test \
+            -t pgadapter-emulator:test
+
+      - name: Test pgadapter and pgadapter-distroless containers against emulator
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          SOCKETS_DIR="${WORK_DIR}/sockets"
+          mkdir -p "${SOCKETS_DIR}"
+          chmod 0777 "${SOCKETS_DIR}"
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "${WORK_DIR}/tls.key" \
+            -out "${WORK_DIR}/tls.crt" \
+            -subj "/CN=localhost" -days 1 >/dev/null 2>&1
+          openssl pkcs12 -export \
+            -in "${WORK_DIR}/tls.crt" \
+            -inkey "${WORK_DIR}/tls.key" \
+            -out "${WORK_DIR}/keystore.p12" \
+            -passout pass:changeit
+          chmod 0644 "${WORK_DIR}/keystore.p12"
+
+          docker network create pgadapter-test-net
+          cleanup() {
+            docker rm -f pgadapter-test pgadapter-distroless-test spanner-emulator-test >/dev/null 2>&1 || true
+            docker network rm pgadapter-test-net >/dev/null 2>&1 || true
+            rm -rf "${WORK_DIR}"
+          }
+          trap cleanup EXIT
+
+          docker run -d --name spanner-emulator-test --network pgadapter-test-net \
+            gcr.io/cloud-spanner-emulator/emulator
+
+          # Verify Cloud Run combined args, -D keystore, Unix domain sockets, and SSL mode on pgadapter.
+          docker run -d --name pgadapter-test --network pgadapter-test-net \
+            -p 15432:5432 \
+            -v "${SOCKETS_DIR}:/sockets:rw" \
+            -v "${WORK_DIR}/keystore.p12:/keystore.p12:ro" \
+            pgadapter:test \
+            "-Djavax.net.ssl.keyStore=/keystore.p12" \
+            "-Djavax.net.ssl.keyStorePassword=changeit" \
+            "-dir /sockets" \
+            "-p test-project" \
+            "-i test-instance" \
+            "-r autoConfigEmulator=true" \
+            "-e spanner-emulator-test:9010" \
+            "-sslmode Enable" \
+            "-c \"\"" \
+            "-x"
+
+          for i in $(seq 1 30); do
+            if pg_isready -h localhost -p 15432 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          # Verify TLS (sslmode=require) and TCP query execution.
+          psql "host=localhost port=15432 dbname=test-db sslmode=require" -v ON_ERROR_STOP=1 \
+            -c "CREATE TABLE t (id bigint primary key, val varchar);"
+          RESULT="$(psql "host=localhost port=15432 dbname=test-db sslmode=require" -v ON_ERROR_STOP=1 -Atqc \
+            "INSERT INTO t VALUES (1, 'ok'); SELECT val FROM t;")"
+          echo "TCP+SSL result: ${RESULT}"
+          echo "${RESULT}" | grep -qx "ok"
+
+          # Verify Unix domain socket execution via junixsocket.
+          UDS_RESULT="$(psql -h "${SOCKETS_DIR}" -p 5432 -d test-db -v ON_ERROR_STOP=1 -Atqc "SELECT val FROM t;")"
+          echo "UDS result: ${UDS_RESULT}"
+          echo "${UDS_RESULT}" | grep -qx "ok"
+
+          # Verify pgadapter-distroless (nonroot UID 65532).
+          docker run -d --name pgadapter-distroless-test --network pgadapter-test-net \
+            -p 15433:5432 \
+            pgadapter-distroless:test \
+            -p test-project -i test-instance -r autoConfigEmulator=true -e spanner-emulator-test:9010 -c "" -x
+
+          for i in $(seq 1 30); do
+            if pg_isready -h localhost -p 15433 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          DISTROLESS_RESULT="$(psql -h localhost -p 15433 -d distroless-db -v ON_ERROR_STOP=1 -Atqc "SELECT 42;")"
+          echo "Distroless result: ${DISTROLESS_RESULT}"
+          test "${DISTROLESS_RESULT}" = "42"
+
+      - name: Test standalone pgadapter-emulator container
+        run: |
+          set -euo pipefail
+          cleanup() {
+            docker rm -f pgadapter-emulator-test >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d --name pgadapter-emulator-test \
+            -p 15434:5432 \
+            -e MAX_DATABASES_PER_INSTANCE=200 \
+            pgadapter-emulator:test
+
+          for i in $(seq 1 30); do
+            if pg_isready -h localhost -p 15434 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          psql -h localhost -p 15434 -d emu-db -v ON_ERROR_STOP=1 \
+            -c "CREATE TABLE items (id bigint primary key, name varchar);"
+          EMU_RESULT="$(psql -h localhost -p 15434 -d emu-db -v ON_ERROR_STOP=1 -Atqc \
+            "INSERT INTO items VALUES (1, 'hello'); SELECT name FROM items;")"
+          echo "Emulator result: ${EMU_RESULT}"
+          echo "${EMU_RESULT}" | grep -qx "hello"
+          EMU_LOGS="$(docker logs pgadapter-emulator-test 2>&1)"
+          grep -q "The Spanner emulator is running" <<< "${EMU_LOGS}"

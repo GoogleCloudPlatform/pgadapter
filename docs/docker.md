@@ -107,9 +107,10 @@ docker run \
   -c /credentials.json -x
 ```
 
-Note: The official PGAdapter Docker images pass `-XX:+IgnoreUnrecognizedVMOptions -XX:UseAVX=2` in
-their startup command and set `JDK_JAVA_OPTIONS="-XX:+IgnoreUnrecognizedVMOptions -XX:UseAVX=2"` by
-default. If you override **both** the container `ENTRYPOINT` and `JDK_JAVA_OPTIONS`, include
+Note: The official PGAdapter Docker images use a minimal distroless base image with a custom `jlink`
+Java 25 runtime (without a shell or package manager), pass `-XX:+IgnoreUnrecognizedVMOptions -XX:UseAVX=2`
+in their `ENTRYPOINT`, and set `JDK_JAVA_OPTIONS="-XX:+IgnoreUnrecognizedVMOptions -XX:UseAVX=2"` by
+default. If you override `JDK_JAVA_OPTIONS` (or the container `ENTRYPOINT`), include
 `-XX:+IgnoreUnrecognizedVMOptions -XX:UseAVX=2` in your custom options.
 
 

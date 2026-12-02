@@ -3,7 +3,7 @@
 ################################################################################
 
 # maven:3-eclipse-temurin-21
-FROM us-docker.pkg.dev/artifact-foundry-prod/docker-3p-trusted/maven@sha256:d2edb2992dec9f9f3a33ded02462430eed0d798d2e50c04af6f67222462492e8 AS build
+FROM us-docker.pkg.dev/artifact-foundry-prod/docker-3p-trusted/maven@sha256:af3a049b2808ffaeccd31e2c2eba0d47776468d1e4f2fd6c1f9fd2f89aabf602 AS build
 
 # Copy over build files to docker image.
 COPY LICENSE ./
@@ -29,11 +29,30 @@ COPY extensions_moss.xml .mvn/extensions.xml
 RUN mvn -B -s /root/.m2/settings.xml package -Passembly -Dmaven.test.skip=true
 
 ################################################################################
+#                                  JRE BUILD                                   #
+################################################################################
+
+# eclipse-temurin:25-jdk
+FROM us-docker.pkg.dev/artifact-foundry-prod/docker-3p-trusted/eclipse-temurin@sha256:eb239215d8ac266fa3bee3a79b24274dcfb53ce7e762d24d2147685435b1aaec AS jre-build
+
+# Build a minimal Java 25 runtime excluding java.desktop so the runtime image
+# does not depend on fontconfig, libexpat1, libfreetype6, or X11 libraries.
+RUN jlink \
+    --add-modules java.base,java.logging,java.management,java.naming,java.net.http,java.security.jgss,java.security.sasl,java.sql,java.transaction.xa,java.xml,jdk.charsets,jdk.crypto.ec,jdk.jfr,jdk.management,jdk.naming.dns,jdk.net,jdk.unsupported \
+    --strip-debug \
+    --no-header-files \
+    --no-man-pages \
+    --compress=zip-6 \
+    --output /opt/jre
+
+################################################################################
 #                                   RELEASE                                    #
 ################################################################################
 
-FROM gcr.io/distroless/java25-debian13:nonroot@sha256:4618e7a1a1f5177222985347e1ffd503076f6be5837b89c8fd02800bd8551bde
+# gcr.io/distroless/base-nossl-debian13:nonroot
+FROM gcr.io/distroless/base-nossl-debian13@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
 
+COPY --from=jre-build --chown=nonroot /opt/jre /opt/jre
 COPY --from=build --chown=nonroot target/pgadapter /home/pgadapter
 COPY --from=build --chown=nonroot LICENSE /home/pgadapter/
 COPY --from=build --chown=nonroot CONTRIBUTING.md /home/pgadapter/
@@ -44,5 +63,7 @@ COPY --from=build --chown=nonroot logging.properties /home/pgadapter/
 # Run as nonroot
 USER 65532
 WORKDIR /home/pgadapter
+ENV JAVA_HOME="/opt/jre"
+ENV PATH="/opt/jre/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ENV JDK_JAVA_OPTIONS="-XX:+IgnoreUnrecognizedVMOptions -XX:UseAVX=2"
-ENTRYPOINT ["/usr/bin/java", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:UseAVX=2", "-jar", "pgadapter.jar"]
+ENTRYPOINT ["/opt/jre/bin/java", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:UseAVX=2", "-jar", "pgadapter.jar"]

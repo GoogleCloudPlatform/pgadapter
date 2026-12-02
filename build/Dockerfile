@@ -21,11 +21,28 @@ RUN mvn dependency:go-offline
 RUN mvn package -Passembly -DskipTests
 
 ################################################################################
+#                                  JRE BUILD                                   #
+################################################################################
+
+FROM eclipse-temurin:25-jdk AS jre-build
+
+# Build a minimal Java 25 runtime excluding java.desktop so the runtime image
+# does not depend on fontconfig, libexpat1, libfreetype6, or X11 libraries.
+RUN jlink \
+    --add-modules java.base,java.logging,java.management,java.naming,java.net.http,java.security.jgss,java.security.sasl,java.sql,java.transaction.xa,java.xml,jdk.charsets,jdk.crypto.ec,jdk.jfr,jdk.management,jdk.naming.dns,jdk.net,jdk.unsupported \
+    --strip-debug \
+    --no-header-files \
+    --no-man-pages \
+    --compress=zip-6 \
+    --output /opt/jre
+
+################################################################################
 #                                   RELEASE                                    #
 ################################################################################
 
-FROM eclipse-temurin:25-jre
+FROM gcr.io/distroless/base-nossl-debian13:latest
 
+COPY --from=jre-build /opt/jre /opt/jre
 COPY --from=build target/pgadapter /home/pgadapter
 COPY --from=build LICENSE /home/pgadapter/
 COPY --from=build CONTRIBUTING.md /home/pgadapter/
@@ -33,10 +50,9 @@ COPY --from=build README.md /home/pgadapter/
 COPY --from=build NOTIFICATIONS.md /home/pgadapter/
 COPY --from=build logging.properties /home/pgadapter/
 
-# Add startup script.
-ADD build/startup.sh /home/pgadapter/startup.sh
-RUN chmod +x /home/pgadapter/startup.sh
-
+WORKDIR /home/pgadapter
+ENV JAVA_HOME="/opt/jre"
+ENV PATH="/opt/jre/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ENV JDK_JAVA_OPTIONS="-XX:+IgnoreUnrecognizedVMOptions -XX:UseAVX=2"
 
-ENTRYPOINT ["/bin/bash", "/home/pgadapter/startup.sh"]
+ENTRYPOINT ["/opt/jre/bin/java", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:UseAVX=2", "-jar", "pgadapter.jar"]
