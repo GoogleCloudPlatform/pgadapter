@@ -14,8 +14,11 @@
 
 package com.google.cloud.spanner.pgadapter.parsers;
 
+import com.google.cloud.spanner.ErrorCode;
+import com.google.cloud.spanner.SpannerExceptionFactory;
 import com.google.cloud.spanner.Value;
 import com.google.common.collect.ImmutableMap;
+import javax.annotation.Nonnull;
 import org.postgresql.util.ByteConverter;
 
 /** Translate from wire protocol to short. */
@@ -38,10 +41,19 @@ class ShortParser extends Parser<Short> {
       case TEXT:
         return (short) LongParser.parseTextInteger(item, "int2", Short.MIN_VALUE, Short.MAX_VALUE);
       case BINARY:
-        return ByteConverter.int2(item, 0);
+        return toShort(item, 0, item.length);
       default:
         throw new IllegalArgumentException("Unsupported format: " + formatCode);
     }
+  }
+
+  /** Converts the binary data slice to a short. */
+  static short toShort(@Nonnull byte[] data, int offset, int length) {
+    if (length < 2) {
+      throw SpannerExceptionFactory.newSpannerException(
+          ErrorCode.INVALID_ARGUMENT, "Invalid length for int2: " + length);
+    }
+    return ByteConverter.int2(data, offset);
   }
 
   @Override

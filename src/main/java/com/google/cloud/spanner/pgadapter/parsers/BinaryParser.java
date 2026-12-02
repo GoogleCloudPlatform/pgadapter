@@ -28,6 +28,7 @@ import com.google.common.io.CharSource;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import javax.annotation.Nonnull;
@@ -75,7 +76,12 @@ public class BinaryParser extends Parser<ByteArray> {
 
   /** Converts the binary data to a {@link ByteArray}. */
   public static ByteArray toByteArray(@Nonnull byte[] data) {
-    return ByteArray.copyFrom(data);
+    return toByteArray(data, 0, data.length);
+  }
+
+  /** Converts the binary data slice to a {@link ByteArray}. */
+  static ByteArray toByteArray(@Nonnull byte[] data, int offset, int length) {
+    return ByteArray.copyFrom(ByteBuffer.wrap(data, offset, length));
   }
 
   @Override

@@ -344,29 +344,41 @@ class BinaryCopyParser implements CopyInParser {
         case DATE:
           return Value.date(field.data == null ? null : DateParser.toDate(field.data));
         case ARRAY:
-          switch (type.getArrayElementType().getCode()) {
+          Type elementType = type.getArrayElementType();
+          switch (elementType.getCode()) {
             case STRING:
-              return Value.stringArray(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.stringArray(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case PG_JSONB:
-              return Value.pgJsonbArray(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.pgJsonbArray(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case BOOL:
-              return Value.boolArray(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.boolArray(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case INT64:
-              return Value.int64Array(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.int64Array(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case FLOAT32:
-              return Value.float32Array(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.float32Array(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case FLOAT64:
-              return Value.float64Array(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.float64Array(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case PG_NUMERIC:
-              return Value.pgNumericArray(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.pgNumericArray(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case BYTES:
-              return Value.bytesArray(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.bytesArray(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case DATE:
-              return Value.dateArray(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.dateArray(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case TIMESTAMP:
-              return Value.timestampArray(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.timestampArray(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
             case INTERVAL:
-              return Value.intervalArray(cast(ArrayParser.binaryArrayToList(field.data, true)));
+              return Value.intervalArray(
+                  cast(ArrayParser.binaryArrayToList(field.data, elementType, true)));
           }
         case STRUCT:
         case NUMERIC:

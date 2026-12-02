@@ -93,16 +93,17 @@ public class UuidParser extends Parser<UUID> {
   }
 
   static UUID verifyBinaryValue(byte[] value) {
-    if (value == null) {
-      return null;
-    }
-    if (value.length != 16) {
-      throw PGException.newBuilder("Invalid UUID binary length: " + value.length)
+    return value == null ? null : verifyBinaryValue(value, 0, value.length);
+  }
+
+  static UUID verifyBinaryValue(@Nonnull byte[] value, int offset, int length) {
+    if (length != 16) {
+      throw PGException.newBuilder("Invalid UUID binary length: " + length)
           .setSeverity(Severity.ERROR)
           .setSQLState(SQLState.InvalidParameterValue)
           .build();
     }
-    return new UUID(ByteConverter.int8(value, 0), ByteConverter.int8(value, 8));
+    return new UUID(ByteConverter.int8(value, offset), ByteConverter.int8(value, offset + 8));
   }
 
   static byte[] binaryEncode(String value) {

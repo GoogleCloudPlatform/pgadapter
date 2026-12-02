@@ -18,6 +18,8 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 
+import com.google.cloud.spanner.ErrorCode;
+import com.google.cloud.spanner.SpannerException;
 import com.google.cloud.spanner.pgadapter.error.PGException;
 import com.google.cloud.spanner.pgadapter.error.SQLState;
 import com.google.cloud.spanner.pgadapter.parsers.Parser.FormatCode;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
+import org.postgresql.util.ByteConverter;
 
 @RunWith(JUnit4.class)
 public class ShortParserTest {
@@ -147,5 +150,18 @@ public class ShortParserTest {
                       syntaxErrorValue.getBytes(StandardCharsets.UTF_8), FormatCode.TEXT));
       assertEquals(SQLState.SyntaxError, exception.getSQLState());
     }
+  }
+
+  @Test
+  public void testBinaryValidation() {
+    byte[] valid = new byte[2];
+    ByteConverter.int2(valid, 0, (short) 123);
+    assertEquals(Short.valueOf((short) 123), ShortParser.toShort(valid, FormatCode.BINARY));
+    assertEquals((short) 123, ShortParser.toShort(new byte[] {0, valid[0], valid[1]}, 1, 2));
+
+    SpannerException exception =
+        assertThrows(
+            SpannerException.class, () -> ShortParser.toShort(new byte[1], FormatCode.BINARY));
+    assertEquals(ErrorCode.INVALID_ARGUMENT, exception.getErrorCode());
   }
 }

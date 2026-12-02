@@ -134,15 +134,20 @@ public class IntervalParser extends Parser<Interval> {
 
   /** Converts the binary data to an {@link Interval}. */
   public static Interval toInterval(@Nonnull byte[] data) {
-    if (data.length < 16) {
+    return toInterval(data, 0, data.length);
+  }
+
+  /** Converts the binary data slice to an {@link Interval}. */
+  static Interval toInterval(@Nonnull byte[] data, int offset, int length) {
+    if (length < 16) {
       throw SpannerExceptionFactory.newSpannerException(
-          ErrorCode.INVALID_ARGUMENT, "Invalid length for interval: " + data.length);
+          ErrorCode.INVALID_ARGUMENT, "Invalid length for interval: " + length);
     }
 
-    long pgMicros = ByteConverter.int8(data, 0);
+    long pgMicros = ByteConverter.int8(data, offset);
     BigInteger nanos = BigInteger.valueOf(pgMicros).multiply(NANOS_PER_MICRO_BIG_INTEGER);
-    int pgDays = ByteConverter.int4(data, 8);
-    int pgMonths = ByteConverter.int4(data, 12);
+    int pgDays = ByteConverter.int4(data, offset + 8);
+    int pgMonths = ByteConverter.int4(data, offset + 12);
     return Interval.fromMonthsDaysNanos(pgMonths, pgDays, nanos);
   }
 

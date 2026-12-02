@@ -118,11 +118,16 @@ public class TimestampParser extends Parser<Timestamp> {
 
   /** Converts the binary data to a {@link Timestamp}. */
   public static Timestamp toTimestamp(@Nonnull byte[] data) {
-    if (data.length < 8) {
+    return toTimestamp(data, 0, data.length);
+  }
+
+  /** Converts the binary data slice to a {@link Timestamp}. */
+  static Timestamp toTimestamp(@Nonnull byte[] data, int offset, int length) {
+    if (length < 8) {
       throw SpannerExceptionFactory.newSpannerException(
-          ErrorCode.INVALID_ARGUMENT, "Invalid length for timestamptz: " + data.length);
+          ErrorCode.INVALID_ARGUMENT, "Invalid length for timestamptz: " + length);
     }
-    long pgMicroseconds = ByteConverter.int8(data, 0);
+    long pgMicroseconds = ByteConverter.int8(data, offset);
     // Use floor division and floor modulo so that negative microsecond offsets (timestamps before
     // 2000-01-01) properly adjust whole seconds and produce a non-negative fractional remainder.
     long pgSeconds = Math.floorDiv(pgMicroseconds, MICROSECONDS_IN_SECOND);
