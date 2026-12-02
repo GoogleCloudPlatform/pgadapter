@@ -26,6 +26,10 @@ the same container. You do not need to first create a Spanner instance or databa
 before connecting to them. Instead, the instance and database are automatically created on the
 Emulator when you connect to PGAdapter.
 
+The pre-built `pgadapter-emulator` image exposes ports `5432` (PGAdapter PostgreSQL wire protocol)
+and `9010` (Cloud Spanner Emulator gRPC API). If you need the Emulator REST API on port `9020`, run
+the standalone `gcr.io/cloud-spanner-emulator/emulator` image as shown below.
+
 ### Running PGAdapter and Emulator Separately 
 You can also start PGAdapter and the Cloud Spanner Emulator separately, and then connect PGAdapter
 to the Cloud Spanner Emulator. The best way to do this is by following these
