@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 
@@ -146,19 +147,59 @@ public class PgCatalog {
           Pattern.CASE_INSENSITIVE);
   private static final Pattern PG_CATALOG_OPERATOR_PATTERN =
       Pattern.compile(
-          "\\bOPERATOR\\s*\\(\\s*pg_catalog\\.(=|<>|!=|<|<=|>|>=|~|!~|\\|\\|)\\s*\\)",
+          "\\bOPERATOR\\s*\\(\\s*pg_catalog\\.(=|<>|!=|<=|<|>=|>|!~~|!~|~~|~|\\|\\|)\\s*\\)",
           Pattern.CASE_INSENSITIVE);
-  private static final Pattern PG_CATALOG_LIKE_OPERATOR_PATTERN =
-      Pattern.compile(
-          "\\s*\\bOPERATOR\\s*\\(\\s*pg_catalog\\.~~\\s*\\)\\s*", Pattern.CASE_INSENSITIVE);
-  private static final Pattern PG_CATALOG_NOT_LIKE_OPERATOR_PATTERN =
-      Pattern.compile(
-          "\\s*\\bOPERATOR\\s*\\(\\s*pg_catalog\\.!~~\\s*\\)\\s*", Pattern.CASE_INSENSITIVE);
 
-  static String normalizePgCatalogOperators(String segment) {
-    String replaced = PG_CATALOG_OPERATOR_PATTERN.matcher(segment).replaceAll("$1");
-    replaced = PG_CATALOG_LIKE_OPERATOR_PATTERN.matcher(replaced).replaceAll(" LIKE ");
-    return PG_CATALOG_NOT_LIKE_OPERATOR_PATTERN.matcher(replaced).replaceAll(" NOT LIKE ");
+  static String normalizePgCatalogOperators(CharSequence segment) {
+    Matcher matcher = PG_CATALOG_OPERATOR_PATTERN.matcher(segment);
+    if (!matcher.find()) {
+      return segment.toString();
+    }
+    StringBuilder result = new StringBuilder(segment.length());
+    int lastAppended = 0;
+    do {
+      String operator = matcher.group(1);
+      switch (operator) {
+        case "~~":
+          lastAppended =
+              appendKeywordOperator(
+                  segment, lastAppended, matcher.start(), matcher.end(), " LIKE ", result);
+          break;
+        case "!~~":
+          lastAppended =
+              appendKeywordOperator(
+                  segment, lastAppended, matcher.start(), matcher.end(), " NOT LIKE ", result);
+          break;
+        default:
+          result.append(segment, lastAppended, matcher.start());
+          result.append(operator);
+          lastAppended = matcher.end();
+          break;
+      }
+    } while (matcher.find());
+    result.append(segment, lastAppended, segment.length());
+    return result.toString();
+  }
+
+  private static int appendKeywordOperator(
+      CharSequence segment,
+      int lastAppended,
+      int matchStart,
+      int matchEnd,
+      String keyword,
+      StringBuilder result) {
+    int appendEnd = matchStart;
+    while (appendEnd > lastAppended && Character.isWhitespace(segment.charAt(appendEnd - 1))) {
+      appendEnd--;
+    }
+    result.append(segment, lastAppended, appendEnd);
+    result.append(keyword);
+    int nextPosition = matchEnd;
+    while (nextPosition < segment.length()
+        && Character.isWhitespace(segment.charAt(nextPosition))) {
+      nextPosition++;
+    }
+    return nextPosition;
   }
 
   private static Tuple<String, ReplacementStatus> replacePgCatalogFunctionsAndOperators(

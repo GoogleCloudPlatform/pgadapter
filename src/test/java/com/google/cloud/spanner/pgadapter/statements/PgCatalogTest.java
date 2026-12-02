@@ -26,6 +26,7 @@ import com.google.cloud.spanner.pgadapter.session.SessionState;
 import com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.WellKnownClient;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer.ReplacementStatus;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -359,6 +360,88 @@ public class PgCatalogTest {
                     + "AND NOT false "
                     + "AND ($1 is not null)"));
 
+    // Adjacent/multiple whitespace around LIKE and NOT LIKE operators must collapse cleanly,
+    // including zero leading whitespace and multiple operators in the same unquoted segment.
+    Statement compactAndSpacedLike =
+        Statement.of(
+            "SELECT 1 FROM pg_catalog.pg_type "
+                + "WHERE typname   OPERATOR(pg_catalog.~~)   '%a%' "
+                + "AND typname OPERATOR(pg_catalog.!~~)'%b%'");
+    Statement replacedCompactAndSpacedLike =
+        catalog.replacePgCatalogTables(
+            compactAndSpacedLike, compactAndSpacedLike.getSql().toLowerCase());
+    assertTrue(
+        replacedCompactAndSpacedLike
+            .getSql()
+            .endsWith("SELECT 1 FROM pg_type WHERE typname LIKE '%a%' AND typname NOT LIKE '%b%'"));
+    assertEquals(" LIKE col", PgCatalog.normalizePgCatalogOperators("OPERATOR(pg_catalog.~~) col"));
+    assertEquals(
+        "(a) LIKE (b)", PgCatalog.normalizePgCatalogOperators("(a)OPERATOR(pg_catalog.~~)(b)"));
+    assertEquals(
+        "a LIKE b NOT LIKE c = d",
+        PgCatalog.normalizePgCatalogOperators(
+            "a OPERATOR(pg_catalog.~~) b OPERATOR(pg_catalog.!~~) c OPERATOR(pg_catalog.=) d"));
+
+    // Whitespace runs must normalize in linear work (deterministic charAt read bound; quadratic
+    // patterns such as leading \s* would perform ~N^2 / 2 reads).
+    String spaces = Strings.repeat(" ", 2000);
+    assertLinearNormalization(
+        "SELECT" + spaces + "FROM pg_class WHERE relname OPERATOR(pg_catalog.~~) '%y%'",
+        "SELECT" + spaces + "FROM pg_class WHERE relname LIKE '%y%'");
+    assertLinearNormalization(
+        "SELECT" + spaces + "FROM pg_class WHERE relname OPERATOR(pg_catalog.!~~) '%z%'",
+        "SELECT" + spaces + "FROM pg_class WHERE relname NOT LIKE '%z%'");
+    assertLinearNormalization(
+        "a"
+            + spaces
+            + "OPERATOR(pg_catalog.~~)"
+            + spaces
+            + "b"
+            + spaces
+            + "OPERATOR(pg_catalog.!~~)"
+            + spaces
+            + "c",
+        "a LIKE b NOT LIKE c");
+    assertLinearNormalization(
+        "SELECT"
+            + spaces
+            + "FROM pg_class WHERE a OPERATOR(pg_catalog.=) b "
+            + "AND c OPERATOR(pg_catalog.~~) d "
+            + "AND e OPERATOR(pg_catalog.!~~) f",
+        "SELECT" + spaces + "FROM pg_class WHERE a = b AND c LIKE d AND e NOT LIKE f");
+    assertLinearNormalization(
+        "SELECT" + spaces + "FROM pg_class WHERE a = 'OPERATOR' AND b = '!~~'",
+        "SELECT" + spaces + "FROM pg_class WHERE a = 'OPERATOR' AND b = '!~~'");
+    assertLinearNormalization(
+        "OPERATOR" + spaces + "FROM pg_class", "OPERATOR" + spaces + "FROM pg_class");
+    assertLinearNormalization(
+        "OPERATOR(" + spaces + "FROM pg_class", "OPERATOR(" + spaces + "FROM pg_class");
+    assertLinearNormalization(
+        "OPERATOR(pg_catalog.= " + spaces + "FROM pg_class",
+        "OPERATOR(pg_catalog.= " + spaces + "FROM pg_class");
+    String repeatedOpen = Strings.repeat("OPERATOR(", 500);
+    assertLinearNormalization(repeatedOpen, repeatedOpen);
+
+    Statement endToEndWhitespace =
+        Statement.of(
+            "SELECT"
+                + spaces
+                + "FROM pg_catalog.pg_class WHERE relname OPERATOR(pg_catalog.=) 'x' "
+                + "AND relname OPERATOR(pg_catalog.~~) '%y%' "
+                + "AND relname OPERATOR(pg_catalog.!~~) '%z%'");
+    Statement replacedEndToEnd =
+        catalog.replacePgCatalogTables(
+            endToEndWhitespace, endToEndWhitespace.getSql().toLowerCase());
+    assertTrue(
+        replacedEndToEnd
+            .getSql()
+            .endsWith(
+                "SELECT"
+                    + spaces
+                    + "FROM pg_class WHERE relname = 'x' "
+                    + "AND relname LIKE '%y%' "
+                    + "AND relname NOT LIKE '%z%'"));
+
     // Identifiers ending in function/operator names must not be rewritten.
     Statement boundaryStatement =
         Statement.of(
@@ -372,5 +455,55 @@ public class PgCatalogTest {
             .endsWith(
                 "SELECT my_pg_type_is_visible(oid), my_pg_is_other_temp_schema(typnamespace), "
                     + "fooOPERATOR(pg_catalog.=) 1 FROM pg_type"));
+  }
+
+  private static void assertLinearNormalization(String input, String expected) {
+    CountingCharSequence countingInput = new CountingCharSequence(input);
+    assertEquals(expected, PgCatalog.normalizePgCatalogOperators(countingInput));
+    assertTrue(
+        "Expected linear charAt reads for input of length "
+            + countingInput.length()
+            + ", got "
+            + countingInput.getCharAtCount(),
+        countingInput.getCharAtCount() <= 10 * countingInput.length());
+  }
+
+  private static final class CountingCharSequence implements CharSequence {
+    private final String delegate;
+    private final int[] charAtCount;
+
+    private CountingCharSequence(String delegate) {
+      this(delegate, new int[1]);
+    }
+
+    private CountingCharSequence(String delegate, int[] charAtCount) {
+      this.delegate = delegate;
+      this.charAtCount = charAtCount;
+    }
+
+    int getCharAtCount() {
+      return charAtCount[0];
+    }
+
+    @Override
+    public int length() {
+      return delegate.length();
+    }
+
+    @Override
+    public char charAt(int index) {
+      charAtCount[0]++;
+      return delegate.charAt(index);
+    }
+
+    @Override
+    public CharSequence subSequence(int start, int end) {
+      return new CountingCharSequence(delegate.substring(start, end), charAtCount);
+    }
+
+    @Override
+    public String toString() {
+      return delegate;
+    }
   }
 }
