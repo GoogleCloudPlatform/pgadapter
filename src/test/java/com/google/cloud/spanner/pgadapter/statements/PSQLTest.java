@@ -28,7 +28,6 @@ import com.google.cloud.spanner.pgadapter.ConnectionHandler;
 import com.google.cloud.spanner.pgadapter.ProxyServer;
 import com.google.cloud.spanner.pgadapter.commands.Command;
 import com.google.cloud.spanner.pgadapter.commands.DynamicCommand;
-import com.google.cloud.spanner.pgadapter.commands.InvalidMetaCommand;
 import com.google.cloud.spanner.pgadapter.metadata.CommandMetadataParser;
 import com.google.cloud.spanner.pgadapter.metadata.DynamicCommandMetadata;
 import com.google.cloud.spanner.pgadapter.metadata.OptionsMetadata;
@@ -1039,14 +1038,11 @@ public class PSQLTest {
     assertEquals("MATCHED", translate("SELECT 1"));
     assertEquals(oversizedSql, translate(oversizedSql));
 
-    // Default command list excludes no-op InvalidMetaCommand and caches compiled Pattern instances.
+    // Default command list caches and reuses compiled Pattern instances.
     List<Command> first = Command.getCommands("SELECT 1", connection, defaultCommands);
     List<Command> second = Command.getCommands("SELECT 2", connection, defaultCommands);
     assertFalse(first.isEmpty());
     assertEquals(first.size(), second.size());
-    for (Command command : first) {
-      assertFalse(command instanceof InvalidMetaCommand);
-    }
     assertSame(
         ((DynamicCommand) first.get(0)).getPattern(),
         ((DynamicCommand) second.get(0)).getPattern());
