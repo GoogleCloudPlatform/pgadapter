@@ -49,8 +49,13 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -76,6 +81,9 @@ public class Server {
   /** Exit code that is used by POSIX shells for a process that was stopped by SIGINT (128 + 2). */
   private static final int EXIT_CODE_INTERRUPTED = 130;
 
+  private static final Set<String> COMMAND_OPTIONS =
+      new HashSet<>(Arrays.asList("-cmd", "--command"));
+
   private static volatile ShutdownHandler shutdownHandler;
 
   /**
@@ -96,8 +104,9 @@ public class Server {
   @VisibleForTesting
   static int run(String[] args) {
     try {
-      DefaultLogConfiguration.configureLogging(args);
-      OptionsMetadata optionsMetadata = extractMetadata(args, System.out);
+      String[] normalizedArgs = processContainerArgs(args);
+      DefaultLogConfiguration.configureLogging(normalizedArgs);
+      OptionsMetadata optionsMetadata = extractMetadata(normalizedArgs, System.out);
       OpenTelemetry openTelemetry = setupOpenTelemetry(optionsMetadata);
       ProxyServer proxyServer = new ProxyServer(optionsMetadata, openTelemetry);
       if (!optionsMetadata.hasCommand()) {
@@ -543,5 +552,140 @@ public class Server {
     }
 
     return null;
+  }
+
+  /**
+   * Normalizes container-style arguments so distroless images without a shell entrypoint preserve
+   * the behavior of the legacy {@code startup.sh} script: splits combined option strings such as
+   * {@code "-dir /sockets"} used in Cloud Run/GKE manifests and applies {@code -Dkey=value} system
+   * property arguments before logging and option parsing.
+   */
+  @VisibleForTesting
+  static String[] processContainerArgs(@Nullable String[] args) {
+    if (args == null || args.length == 0) {
+      return args == null ? new String[0] : args;
+    }
+    List<String> expandedArgs = new ArrayList<>(args.length);
+    boolean expectCommandValue = false;
+    for (String arg : args) {
+      if (arg == null) {
+        continue;
+      }
+      if (!expectCommandValue && shouldSplitCombinedFlag(arg)) {
+        expandedArgs.addAll(splitShellStyleArg(arg));
+      } else {
+        expandedArgs.add(arg);
+      }
+      expectCommandValue = COMMAND_OPTIONS.contains(arg);
+    }
+
+    List<String> filteredArgs = new ArrayList<>(expandedArgs.size());
+    boolean skipNextOptionValue = false;
+    for (String token : expandedArgs) {
+      if (skipNextOptionValue) {
+        filteredArgs.add(token);
+        skipNextOptionValue = false;
+        continue;
+      }
+      if (COMMAND_OPTIONS.contains(token)) {
+        filteredArgs.add(token);
+        skipNextOptionValue = true;
+        continue;
+      }
+      if (token.startsWith("-D") && token.length() > 2) {
+        applySystemPropertyArg(token);
+        continue;
+      }
+      filteredArgs.add(token);
+    }
+    return filteredArgs.toArray(new String[0]);
+  }
+
+  private static boolean shouldSplitCombinedFlag(String arg) {
+    if (!arg.startsWith("-")) {
+      return false;
+    }
+    int firstWhitespaceIndex = -1;
+    int firstEqualsIndex = arg.indexOf('=');
+    for (int index = 0; index < arg.length(); index++) {
+      if (Character.isWhitespace(arg.charAt(index))) {
+        firstWhitespaceIndex = index;
+        break;
+      }
+    }
+    if (firstWhitespaceIndex < 0) {
+      return false;
+    }
+    return firstEqualsIndex < 0 || firstWhitespaceIndex < firstEqualsIndex;
+  }
+
+  @VisibleForTesting
+  static List<String> splitShellStyleArg(String input) {
+    List<String> tokens = new ArrayList<>();
+    StringBuilder currentToken = new StringBuilder();
+    boolean hasToken = false;
+    boolean inSingleQuote = false;
+    boolean inDoubleQuote = false;
+    boolean escaping = false;
+
+    for (int index = 0; index < input.length(); index++) {
+      char currentChar = input.charAt(index);
+      if (escaping) {
+        currentToken.append(currentChar);
+        hasToken = true;
+        escaping = false;
+        continue;
+      }
+      if (currentChar == '\\' && !inSingleQuote) {
+        escaping = true;
+        hasToken = true;
+        continue;
+      }
+      if (currentChar == '\'' && !inDoubleQuote) {
+        inSingleQuote = !inSingleQuote;
+        hasToken = true;
+        continue;
+      }
+      if (currentChar == '"' && !inSingleQuote) {
+        inDoubleQuote = !inDoubleQuote;
+        hasToken = true;
+        continue;
+      }
+      if (Character.isWhitespace(currentChar) && !inSingleQuote && !inDoubleQuote) {
+        if (hasToken) {
+          tokens.add(currentToken.toString());
+          currentToken.setLength(0);
+          hasToken = false;
+        }
+        continue;
+      }
+      currentToken.append(currentChar);
+      hasToken = true;
+    }
+    if (escaping) {
+      currentToken.append('\\');
+      hasToken = true;
+    }
+    if (hasToken) {
+      tokens.add(currentToken.toString());
+    }
+    return tokens;
+  }
+
+  private static void applySystemPropertyArg(String argument) {
+    String propertyAssignment = argument.substring(2);
+    int equalsIndex = propertyAssignment.indexOf('=');
+    String key;
+    String value;
+    if (equalsIndex >= 0) {
+      key = propertyAssignment.substring(0, equalsIndex);
+      value = propertyAssignment.substring(equalsIndex + 1);
+    } else {
+      key = propertyAssignment;
+      value = "";
+    }
+    if (!key.isEmpty()) {
+      System.setProperty(key, value);
+    }
   }
 }
