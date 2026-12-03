@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.57.1](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.57.0...v0.57.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **deps:** update maven base image digest in Dockerfiles ([#5273](https://github.com/GoogleCloudPlatform/pgadapter/issues/5273)) ([25b49cb](https://github.com/GoogleCloudPlatform/pgadapter/commit/25b49cb95463f2c6ee0c603b76106d12984d5e43))
+
 ## [0.57.0](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.56.4...v0.57.0) (2026-12-02)
 
 
