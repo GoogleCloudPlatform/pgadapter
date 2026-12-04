@@ -19,11 +19,17 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 func TestStart(t *testing.T) {
@@ -52,13 +58,36 @@ func TestStart(t *testing.T) {
 		if port == 0 {
 			t.Fatalf("%d: Port should be non-zero: %v", i, err)
 		}
-
-		servAddr := fmt.Sprintf("localhost:%d", port)
-		tcpAddr, err := net.ResolveTCPAddr("tcp", servAddr)
-		if err != nil {
-			t.Fatalf("%d: ResolveTCPAddr failed: %v", i, err)
+		if pgadapter.container != nil {
+			inspect, err := pgadapter.container.Inspect(context.Background())
+			if err != nil {
+				t.Fatalf("%d: failed to inspect PGAdapter container: %v", i, err)
+			}
+			bindings := inspect.NetworkSettings.Ports[dockerContainerPort]
+			if len(bindings) == 0 {
+				t.Fatalf("%d: expected port bindings for %s", i, dockerPortSpec)
+			}
+			for p, portBindings := range inspect.NetworkSettings.Ports {
+				if p != dockerContainerPort {
+					if len(portBindings) > 0 {
+						t.Fatalf("%d: unexpected published port bindings for %s: %+v", i, p, portBindings)
+					}
+					continue
+				}
+				for _, b := range portBindings {
+					if b.HostIP != loopbackAddr {
+						t.Fatalf("%d: expected HostIP %s for %s, got %s", i, loopbackAddr, p, b.HostIP)
+					}
+				}
+			}
 		}
-		conn, err := net.DialTCP("tcp", nil, tcpAddr)
+
+		host := "localhost"
+		if pgadapter.container != nil {
+			host = loopbackHostIP
+		}
+		servAddr := net.JoinHostPort(host, strconv.Itoa(port))
+		conn, err := net.Dial("tcp", servAddr)
 		if err != nil {
 			t.Fatalf("%d: Dial failed: %v", i, err)
 		}
@@ -124,27 +153,27 @@ func TestCommand(t *testing.T) {
 	}{
 		{
 			Config{ExecutionEnvironment: &Docker{}},
-			"docker run -d --rm -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter ",
+			"docker run -d --rm -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter ",
 			nil,
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{KeepContainer: true}},
-			"docker run -d -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter ",
+			"docker run -d -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter ",
 			nil,
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, Port: 9999},
-			"docker run -d --rm -p 9999:5432 gcr.io/cloud-spanner-pg-adapter/pgadapter ",
+			"docker run -d --rm -p 127.0.0.1:9999:5432 gcr.io/cloud-spanner-pg-adapter/pgadapter ",
 			nil,
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, Version: "0.20.0"},
-			"docker run -d --rm -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter:0.20.0 ",
+			"docker run -d --rm -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter:0.20.0 ",
 			nil,
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, Project: "my-project"},
-			"docker run -d --rm -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -p my-project",
+			"docker run -d --rm -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -p my-project",
 			nil,
 		},
 		{
@@ -154,7 +183,7 @@ func TestCommand(t *testing.T) {
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, Project: "my-project", Instance: "my-instance"},
-			"docker run -d --rm -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -p my-project -i my-instance",
+			"docker run -d --rm -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -p my-project -i my-instance",
 			nil,
 		},
 		{
@@ -164,17 +193,17 @@ func TestCommand(t *testing.T) {
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, Project: "my-project", Instance: "my-instance", Database: "my-database"},
-			"docker run -d --rm -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -p my-project -i my-instance -d my-database",
+			"docker run -d --rm -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -p my-project -i my-instance -d my-database",
 			nil,
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, RequireAuthentication: true},
-			"docker run -d --rm -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -a",
+			"docker run -d --rm -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -a",
 			nil,
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, CredentialsFile: "/path/to/credentials.json"},
-			"docker run -d --rm -p 5432 -v /path/to/credentials.json:/credentials.json:ro gcr.io/cloud-spanner-pg-adapter/pgadapter -c /credentials.json",
+			"docker run -d --rm -p 127.0.0.1::5432 -v /path/to/credentials.json:/credentials.json:ro gcr.io/cloud-spanner-pg-adapter/pgadapter -c /credentials.json",
 			nil,
 		},
 		{
@@ -204,12 +233,12 @@ func TestCommand(t *testing.T) {
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, MinSessions: 50, MaxSessions: 100},
-			"docker run -d --rm -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -r minSessions=50;maxSessions=100;",
+			"docker run -d --rm -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -r minSessions=50;maxSessions=100;",
 			nil,
 		},
 		{
 			Config{ExecutionEnvironment: &Docker{}, NumChannels: 10},
-			"docker run -d --rm -p 5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -r numChannels=10;",
+			"docker run -d --rm -p 127.0.0.1::5432 gcr.io/cloud-spanner-pg-adapter/pgadapter -r numChannels=10;",
 			nil,
 		},
 		{
@@ -249,4 +278,159 @@ func TestBuildJavaCommandArgs(t *testing.T) {
 	if !reflect.DeepEqual(gotFixed, wantFixed) {
 		t.Errorf("fixed port args mismatch\n Got: %v\nWant: %v", gotFixed, wantFixed)
 	}
+}
+
+func TestBuildDockerContainerRequest(t *testing.T) {
+	wantLoopback := netip.MustParseAddr("127.0.0.1")
+	wantPort := network.MustParsePort("5432/tcp")
+
+	for _, tc := range []struct {
+		name            string
+		config          Config
+		cmd             []string
+		credentialsFile string
+		initialHostCfg  *container.HostConfig
+		wantImage       string
+		wantAutoRemove  bool
+		wantCredsFile   bool
+		wantCmd         []string
+	}{
+		{
+			name:            "default binds loopback with credentials",
+			config:          Config{ExecutionEnvironment: &Docker{}},
+			cmd:             []string{"-p", "my-project", "-x"},
+			credentialsFile: "/tmp/creds.json",
+			wantImage:       dockerImage,
+			wantAutoRemove:  true,
+			wantCredsFile:   true,
+			wantCmd:         []string{"-p", "my-project", "-x"},
+		},
+		{
+			name:            "keep container and pinned version still binds loopback",
+			config:          Config{ExecutionEnvironment: &Docker{KeepContainer: true, AlwaysPullImage: true}, Version: "v0.20.0"},
+			cmd:             []string{"-x"},
+			credentialsFile: "/tmp/creds.json",
+			wantImage:       dockerImage + ":v0.20.0",
+			wantAutoRemove:  false,
+			wantCredsFile:   true,
+			wantCmd:         []string{"-x"},
+		},
+		{
+			name:            "emulator mode binds loopback without credentials or cmd",
+			config:          Config{ExecutionEnvironment: &Docker{}, ConnectToEmulator: true},
+			cmd:             []string{"-x"},
+			credentialsFile: "",
+			wantImage:       dockerImageWithEmulator,
+			wantAutoRemove:  true,
+			wantCredsFile:   false,
+			wantCmd:         nil,
+		},
+		{
+			name:            "require authentication skips credentials file and binds loopback",
+			config:          Config{ExecutionEnvironment: &Docker{}, RequireAuthentication: true},
+			cmd:             []string{"-a", "-x"},
+			credentialsFile: "",
+			wantImage:       dockerImage,
+			wantAutoRemove:  true,
+			wantCredsFile:   false,
+			wantCmd:         []string{"-a", "-x"},
+		},
+		{
+			name:            "overrides pre-existing wildcard port binding with loopback",
+			config:          Config{ExecutionEnvironment: &Docker{}},
+			cmd:             []string{"-x"},
+			credentialsFile: "/tmp/creds.json",
+			initialHostCfg: &container.HostConfig{
+				PortBindings: network.PortMap{
+					wantPort: {{HostIP: netip.MustParseAddr("0.0.0.0"), HostPort: "5432"}},
+				},
+			},
+			wantImage:      dockerImage,
+			wantAutoRemove: true,
+			wantCredsFile:  true,
+			wantCmd:        []string{"-x"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := buildDockerContainerRequest(tc.config, tc.cmd, tc.credentialsFile)
+			if req.Image != tc.wantImage {
+				t.Errorf("image mismatch\n Got: %s\nWant: %s", req.Image, tc.wantImage)
+			}
+			if wantAlwaysPull := tc.config.ExecutionEnvironment.(*Docker).AlwaysPullImage; req.AlwaysPullImage != wantAlwaysPull {
+				t.Errorf("AlwaysPullImage mismatch\n Got: %v\nWant: %v", req.AlwaysPullImage, wantAlwaysPull)
+			}
+			if !reflect.DeepEqual(req.ExposedPorts, []string{"5432/tcp"}) {
+				t.Errorf("exposed ports mismatch\n Got: %v\nWant: [5432/tcp]", req.ExposedPorts)
+			}
+			if !reflect.DeepEqual(req.Cmd, tc.wantCmd) {
+				t.Errorf("cmd mismatch\n Got: %v\nWant: %v", req.Cmd, tc.wantCmd)
+			}
+			if req.HostConfigModifier == nil {
+				t.Fatalf("HostConfigModifier must not be nil")
+			}
+
+			hc := tc.initialHostCfg
+			if hc == nil {
+				hc = &container.HostConfig{}
+			}
+			req.HostConfigModifier(hc)
+
+			if hc.AutoRemove != tc.wantAutoRemove {
+				t.Errorf("AutoRemove mismatch\n Got: %v\nWant: %v", hc.AutoRemove, tc.wantAutoRemove)
+			}
+			bindings := hc.PortBindings[wantPort]
+			wantBindings := []network.PortBinding{
+				{
+					HostIP:   wantLoopback,
+					HostPort: "0",
+				},
+			}
+			if !reflect.DeepEqual(bindings, wantBindings) {
+				t.Errorf("PortBindings[%s] mismatch\n Got: %+v\nWant: %+v", wantPort, bindings, wantBindings)
+			}
+
+			if tc.wantCredsFile {
+				if len(req.Files) != 1 || req.Files[0].HostFilePath != tc.credentialsFile || req.Files[0].ContainerFilePath != "/credentials.json" {
+					t.Errorf("unexpected credentials files: %+v", req.Files)
+				}
+				if req.Env["GOOGLE_APPLICATION_CREDENTIALS"] != "/credentials.json" {
+					t.Errorf("unexpected GOOGLE_APPLICATION_CREDENTIALS env: %+v", req.Env)
+				}
+			} else {
+				if len(req.Files) != 0 {
+					t.Errorf("expected no files mounted, got: %+v", req.Files)
+				}
+				if len(req.Env) != 0 {
+					t.Errorf("expected no env vars, got: %+v", req.Env)
+				}
+			}
+		})
+	}
+}
+
+func TestWaitForPortLoopback(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to start loopback listener: %v", err)
+	}
+	defer ln.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Keep the socket open silently, matching PGAdapter's behavior before a startup message.
+		buf := make([]byte, 1)
+		_, _ = conn.Read(buf)
+	}()
+
+	port := ln.Addr().(*net.TCPAddr).Port
+	if err := waitForPort(loopbackHostIP, port, 0, 10*time.Millisecond, 5); err != nil {
+		t.Fatalf("waitForPort failed against loopback listener: %v", err)
+	}
+	<-done
 }

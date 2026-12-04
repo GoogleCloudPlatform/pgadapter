@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"golang.org/x/oauth2/google"
@@ -50,7 +52,7 @@ type ExecutionEnvironment interface {
 	//
 	// docker run
 	// 	 -d \
-	//   -p 5432 \
+	//   -p 127.0.0.1::5432 \
 	//   gcr.io/cloud-spanner-pg-adapter/pgadapter \
 	//   -p my-project -i my-instance -d my-database \
 	//   -c /credentials.json -x
@@ -61,6 +63,13 @@ type ExecutionEnvironment interface {
 
 const dockerImage = "gcr.io/cloud-spanner-pg-adapter/pgadapter"
 const dockerImageWithEmulator = "gcr.io/cloud-spanner-pg-adapter/pgadapter-emulator"
+const dockerPortSpec = "5432/tcp"
+const loopbackHostIP = "127.0.0.1"
+
+var (
+	dockerContainerPort = network.MustParsePort(dockerPortSpec)
+	loopbackAddr        = netip.MustParseAddr(loopbackHostIP)
+)
 
 // Docker contains the specific configuration for running PGAdapter in a test Docker container.
 // This Docker execution environment can be used for tests and development. You should however
@@ -92,9 +101,9 @@ func (docker *Docker) Command(config Config) (string, error) {
 		cmd += "--rm "
 	}
 	if config.Port > 0 {
-		cmd += fmt.Sprintf("-p %d:5432 ", config.Port)
+		cmd += fmt.Sprintf("-p %s:%d:5432 ", loopbackHostIP, config.Port)
 	} else {
-		cmd += "-p 5432 "
+		cmd += fmt.Sprintf("-p %s::5432 ", loopbackHostIP)
 	}
 	if config.CredentialsFile != "" {
 		cmd += "-v " + config.CredentialsFile + ":/credentials.json:ro "
@@ -409,7 +418,7 @@ func startJava(ctx context.Context, config Config) (*PGAdapter, error) {
 		return nil, err
 	}
 	// Wait for PGAdapter to start.
-	if err := waitForPort(port, 500*time.Millisecond, 100*time.Millisecond, 20); err != nil {
+	if err := waitForPort("localhost", port, 500*time.Millisecond, 100*time.Millisecond, 20); err != nil {
 		cancelFunc()
 		return nil, err
 	}
@@ -429,14 +438,11 @@ func buildJavaCommandArgs(jar string, args []string, port int, fixedPort bool) [
 	return out
 }
 
-func waitForPort(port int, initialWait, waitInterval time.Duration, maxAttempts int) error {
+func waitForPort(host string, port int, initialWait, waitInterval time.Duration, maxAttempts int) error {
 	time.Sleep(initialWait)
-	addr, err := net.ResolveTCPAddr("tcp", fmt.Sprintf("localhost:%d", port))
-	if err != nil {
-		return err
-	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	for n := 0; n < maxAttempts; n++ {
-		conn, err := net.DialTCP("tcp", nil, addr)
+		conn, err := net.Dial("tcp", addr)
 		if err != nil {
 			time.Sleep(waitInterval)
 			continue
@@ -621,8 +627,11 @@ func startDocker(ctx context.Context, config Config) (pgadapter *PGAdapter, err 
 		return nil, fmt.Errorf("only dynamic port assignment (Config.Port=0) is supported for Docker")
 	}
 	var credentialsFile string
-	if !config.ConnectToEmulator && config.CredentialsFile == "" {
+	if !config.ConnectToEmulator && !config.RequireAuthentication && config.CredentialsFile == "" {
 		credentials, err := google.FindDefaultCredentials(ctx)
+		if err != nil {
+			return nil, err
+		}
 		if credentials == nil {
 			return nil, fmt.Errorf("credentials cannot be nil")
 		}
@@ -635,49 +644,22 @@ func startDocker(ctx context.Context, config Config) (pgadapter *PGAdapter, err 
 		}
 		defer os.RemoveAll(f.Name())
 		if _, err = f.Write(credentials.JSON); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if err = f.Close(); err != nil {
 			return nil, err
 		}
 		credentialsFile = f.Name()
 	} else {
 		credentialsFile = config.CredentialsFile
 	}
-	if err != nil {
-		return nil, err
-	}
 	cmd, err := config.toArguments()
 	if err != nil {
 		return nil, err
 	}
 	cmd = append(cmd, "-x")
-	image := dockerImage
-	if config.ConnectToEmulator {
-		image = dockerImageWithEmulator
-	}
-	if config.Version != "" {
-		image += ":" + config.Version
-	}
-	req := testcontainers.ContainerRequest{
-		AlwaysPullImage: config.ExecutionEnvironment.(*Docker).AlwaysPullImage,
-		Image:           image,
-		ExposedPorts:    []string{"5432/tcp"},
-		WaitingFor:      wait.ForListeningPort("5432/tcp"),
-		HostConfigModifier: func(hostConfig *container.HostConfig) {
-			if !config.ExecutionEnvironment.(*Docker).KeepContainer {
-				hostConfig.AutoRemove = true
-			}
-		},
-	}
-	if !config.ConnectToEmulator {
-		req.Cmd = cmd
-		req.Files = []testcontainers.ContainerFile{
-			{
-				HostFilePath:      credentialsFile,
-				ContainerFilePath: "/credentials.json",
-				FileMode:          700,
-			},
-		}
-		req.Env = map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": "/credentials.json"}
-	}
+	req := buildDockerContainerRequest(config, cmd, credentialsFile)
 	pgadapter = &PGAdapter{}
 	pgadapter.container, err = testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: req,
@@ -686,16 +668,67 @@ func startDocker(ctx context.Context, config Config) (pgadapter *PGAdapter, err 
 	if err != nil {
 		return nil, err
 	}
-	mappedPort, err := pgadapter.container.MappedPort(ctx, "5432/tcp")
+	mappedPort, err := pgadapter.container.MappedPort(ctx, dockerPortSpec)
 	if err != nil {
-		return pgadapter, err
+		_ = pgadapter.container.Terminate(ctx)
+		return nil, err
 	}
 	pgadapter.port = int(mappedPort.Num())
 	// Wait for PGAdapter to start.
-	if err := waitForPort(pgadapter.port, 50*time.Millisecond, 50*time.Millisecond, 100); err != nil {
+	if err := waitForPort(loopbackHostIP, pgadapter.port, 50*time.Millisecond, 50*time.Millisecond, 100); err != nil {
+		_ = pgadapter.container.Terminate(ctx)
 		return nil, err
 	}
 	return pgadapter, nil
+}
+
+// buildDockerContainerRequest constructs the testcontainers request used to start PGAdapter in
+// Docker mode. Published host ports are explicitly bound to loopback (127.0.0.1) so PGAdapter
+// (which runs with -x inside the container to accept host-bridge traffic) is never exposed on
+// non-loopback host interfaces.
+func buildDockerContainerRequest(config Config, cmd []string, credentialsFile string) testcontainers.ContainerRequest {
+	dockerEnv := config.ExecutionEnvironment.(*Docker)
+	image := dockerImage
+	if config.ConnectToEmulator {
+		image = dockerImageWithEmulator
+	}
+	if config.Version != "" {
+		image += ":" + config.Version
+	}
+	req := testcontainers.ContainerRequest{
+		AlwaysPullImage: dockerEnv.AlwaysPullImage,
+		Image:           image,
+		ExposedPorts:    []string{dockerPortSpec},
+		WaitingFor:      wait.ForListeningPort(dockerPortSpec),
+		HostConfigModifier: func(hostConfig *container.HostConfig) {
+			if !dockerEnv.KeepContainer {
+				hostConfig.AutoRemove = true
+			}
+			if hostConfig.PortBindings == nil {
+				hostConfig.PortBindings = network.PortMap{}
+			}
+			hostConfig.PortBindings[dockerContainerPort] = []network.PortBinding{
+				{
+					HostIP:   loopbackAddr,
+					HostPort: "0",
+				},
+			}
+		},
+	}
+	if !config.ConnectToEmulator {
+		req.Cmd = cmd
+		if credentialsFile != "" {
+			req.Files = []testcontainers.ContainerFile{
+				{
+					HostFilePath:      credentialsFile,
+					ContainerFilePath: "/credentials.json",
+					FileMode:          700,
+				},
+			}
+			req.Env = map[string]string{"GOOGLE_APPLICATION_CREDENTIALS": "/credentials.json"}
+		}
+	}
+	return req
 }
 
 // GetHostPort returns the port on the current host machine where PGAdapter is listening
