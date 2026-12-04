@@ -65,6 +65,7 @@ const dockerImage = "gcr.io/cloud-spanner-pg-adapter/pgadapter"
 const dockerImageWithEmulator = "gcr.io/cloud-spanner-pg-adapter/pgadapter-emulator"
 const dockerPortSpec = "5432/tcp"
 const loopbackHostIP = "127.0.0.1"
+const containerCleanupTimeout = 10 * time.Second
 
 var (
 	dockerContainerPort = network.MustParsePort(dockerPortSpec)
@@ -77,6 +78,9 @@ var (
 // Instead, you should package both your application and PGAdapter in the same Docker container
 // if you want to use Docker in production, or set up PGAdapter as a side-car process in your
 // Kubernetes cluster.
+//
+// In Docker mode, the published PGAdapter port listens only on the IPv4 loopback interface
+// (127.0.0.1), not on IPv6 (::1) or other host network interfaces.
 type Docker struct {
 	// Set AlwaysPullImage to true to ensure that the latest image of PGAdapter is
 	// pulled before it is started.
@@ -622,12 +626,25 @@ func unpackJar(ctx context.Context, tarGzFile string) error {
 	}
 }
 
+func shouldLoadDefaultCredentials(config Config) bool {
+	return !config.ConnectToEmulator && !config.RequireAuthentication && config.CredentialsFile == ""
+}
+
+func terminateContainer(c testcontainers.Container) {
+	if c == nil {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), containerCleanupTimeout)
+	defer cancel()
+	_ = c.Terminate(cleanupCtx)
+}
+
 func startDocker(ctx context.Context, config Config) (pgadapter *PGAdapter, err error) {
 	if config.Port != 0 {
 		return nil, fmt.Errorf("only dynamic port assignment (Config.Port=0) is supported for Docker")
 	}
 	var credentialsFile string
-	if !config.ConnectToEmulator && !config.RequireAuthentication && config.CredentialsFile == "" {
+	if shouldLoadDefaultCredentials(config) {
 		credentials, err := google.FindDefaultCredentials(ctx)
 		if err != nil {
 			return nil, err
@@ -666,17 +683,18 @@ func startDocker(ctx context.Context, config Config) (pgadapter *PGAdapter, err 
 		Started:          true,
 	})
 	if err != nil {
+		terminateContainer(pgadapter.container)
 		return nil, err
 	}
 	mappedPort, err := pgadapter.container.MappedPort(ctx, dockerPortSpec)
 	if err != nil {
-		_ = pgadapter.container.Terminate(ctx)
+		terminateContainer(pgadapter.container)
 		return nil, err
 	}
 	pgadapter.port = int(mappedPort.Num())
 	// Wait for PGAdapter to start.
 	if err := waitForPort(loopbackHostIP, pgadapter.port, 50*time.Millisecond, 50*time.Millisecond, 100); err != nil {
-		_ = pgadapter.container.Terminate(ctx)
+		terminateContainer(pgadapter.container)
 		return nil, err
 	}
 	return pgadapter, nil
@@ -717,7 +735,7 @@ func buildDockerContainerRequest(config Config, cmd []string, credentialsFile st
 	}
 	if !config.ConnectToEmulator {
 		req.Cmd = cmd
-		if credentialsFile != "" {
+		if !config.RequireAuthentication && credentialsFile != "" {
 			req.Files = []testcontainers.ContainerFile{
 				{
 					HostFilePath:      credentialsFile,
@@ -734,6 +752,9 @@ func buildDockerContainerRequest(config Config, cmd []string, credentialsFile st
 // GetHostPort returns the port on the current host machine where PGAdapter is listening
 // for incoming PostgreSQL connections. Call this method to get the port number that was
 // dynamically assigned to PGAdapter if you use dynamic port assignment.
+//
+// In Docker mode, PGAdapter listens only on the IPv4 loopback interface (127.0.0.1),
+// not on IPv6 (::1) or other host network interfaces.
 func (pgadapter *PGAdapter) GetHostPort() (int, error) {
 	if pgadapter == nil {
 		return 0, fmt.Errorf("nil reference")
