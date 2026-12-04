@@ -59,6 +59,9 @@ func TestStart(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%d: failed to start PGAdapter: %v", i, err)
 			}
+			defer func() {
+				_ = pgadapter.Stop(context.Background())
+			}()
 			port, err := pgadapter.GetHostPort()
 			if err != nil {
 				t.Fatalf("%d: failed to get port from PGAdapter: %v", i, err)
@@ -106,6 +109,7 @@ func TestStart(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%d: Dial failed: %v", i, err)
 			}
+			defer conn.Close()
 			// Send an invalid startup message. This should validate that we are talking to
 			// a working PGAdapter instance.
 			err = binary.Write(conn, binary.BigEndian, int32(8))
@@ -462,14 +466,12 @@ func TestShouldLoadDefaultCredentials(t *testing.T) {
 type fakeTerminateContainer struct {
 	testcontainers.Container
 	called  bool
-	gotCtx  context.Context
 	ctxErr  error
 	hasDead bool
 }
 
 func (f *fakeTerminateContainer) Terminate(ctx context.Context, _ ...testcontainers.TerminateOption) error {
 	f.called = true
-	f.gotCtx = ctx
 	f.ctxErr = ctx.Err()
 	_, f.hasDead = ctx.Deadline()
 	return nil
