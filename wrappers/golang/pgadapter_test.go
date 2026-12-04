@@ -33,135 +33,173 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 )
 
+func TestStartWithDefaultCredentials(t *testing.T) {
+	for i, config := range []Config{
+		{ExecutionEnvironment: &Docker{}},
+		{ExecutionEnvironment: &Docker{AlwaysPullImage: true}},
+		{ExecutionEnvironment: &Docker{}, Version: "v0.20.0"},
+	} {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			runStartTest(t, config)
+		})
+	}
+}
+
 func TestStart(t *testing.T) {
 	home, err := os.UserCacheDir()
 	if err != nil {
 		t.Fatalf("failed to get cache dir: %v", err)
 	}
 	downloadLocation := filepath.Join(home, "pgadapter-downloads")
-	for i, config := range []Config{
-		{ExecutionEnvironment: &Docker{}},
-		{ExecutionEnvironment: &Docker{AlwaysPullImage: true}},
-		{ExecutionEnvironment: &Docker{}, Version: "v0.20.0"},
-		{ExecutionEnvironment: &Docker{}, ConnectToEmulator: true},
-		{ExecutionEnvironment: &Docker{}, RequireAuthentication: true},
-		{ExecutionEnvironment: &Java{}},
-		{ExecutionEnvironment: &Java{DownloadSettings: DownloadSettings{DownloadLocation: downloadLocation}}},
-		{ExecutionEnvironment: &Java{DownloadSettings: DownloadSettings{DisableAutomaticDownload: true, DownloadLocation: filepath.Join(downloadLocation, "pgadapter-latest")}}},
-		{ExecutionEnvironment: &Java{}, Version: "v0.20.0"},
+	for _, tc := range []struct {
+		name               string
+		config             Config
+		disableDefaultCred bool
+	}{
+		{
+			name:               "docker_emulator",
+			config:             Config{ExecutionEnvironment: &Docker{}, ConnectToEmulator: true},
+			disableDefaultCred: true,
+		},
+		{
+			name:               "docker_require_authentication",
+			config:             Config{ExecutionEnvironment: &Docker{}, RequireAuthentication: true},
+			disableDefaultCred: true,
+		},
+		{
+			name:   "java_default",
+			config: Config{ExecutionEnvironment: &Java{}},
+		},
+		{
+			name:   "java_download_location",
+			config: Config{ExecutionEnvironment: &Java{DownloadSettings: DownloadSettings{DownloadLocation: downloadLocation}}},
+		},
+		{
+			name:   "java_disable_automatic_download",
+			config: Config{ExecutionEnvironment: &Java{DownloadSettings: DownloadSettings{DisableAutomaticDownload: true, DownloadLocation: filepath.Join(downloadLocation, "pgadapter-latest")}}},
+		},
+		{
+			name:   "java_pinned_version",
+			config: Config{ExecutionEnvironment: &Java{}, Version: "v0.20.0"},
+		},
 	} {
-		t.Run(strconv.Itoa(i), func(t *testing.T) {
-			if config.RequireAuthentication {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.disableDefaultCred {
 				// Point ADC at a nonexistent path so Start fails if it attempts to load default credentials.
 				t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "nonexistent.json"))
 			}
-			pgadapter, err := Start(context.Background(), config)
-			if err != nil {
-				t.Fatalf("%d: failed to start PGAdapter: %v", i, err)
-			}
-			defer func() {
-				_ = pgadapter.Stop(context.Background())
-			}()
-			port, err := pgadapter.GetHostPort()
-			if err != nil {
-				t.Fatalf("%d: failed to get port from PGAdapter: %v", i, err)
-			}
-			if port == 0 {
-				t.Fatalf("%d: Port should be non-zero: %v", i, err)
-			}
-			if pgadapter.container != nil {
-				inspect, err := pgadapter.container.Inspect(context.Background())
-				if err != nil {
-					t.Fatalf("%d: failed to inspect PGAdapter container: %v", i, err)
-				}
-				bindings := inspect.NetworkSettings.Ports[dockerContainerPort]
-				if len(bindings) == 0 {
-					t.Fatalf("%d: expected port bindings for %s", i, dockerPortSpec)
-				}
-				for p, portBindings := range inspect.NetworkSettings.Ports {
-					if p != dockerContainerPort {
-						if len(portBindings) > 0 {
-							t.Fatalf("%d: unexpected published port bindings for %s: %+v", i, p, portBindings)
-						}
-						continue
-					}
-					for _, b := range portBindings {
-						if b.HostIP != loopbackAddr {
-							t.Fatalf("%d: expected HostIP %s for %s, got %s", i, loopbackAddr, p, b.HostIP)
-						}
-					}
-				}
-				if (config.ConnectToEmulator || config.RequireAuthentication) && inspect.Config != nil {
-					for _, env := range inspect.Config.Env {
-						if strings.HasPrefix(env, "GOOGLE_APPLICATION_CREDENTIALS=") {
-							t.Fatalf("%d: unexpected credentials env in container: %s", i, env)
-						}
-					}
-				}
-			}
-
-			host := "localhost"
-			if pgadapter.container != nil {
-				host = loopbackHostIP
-			}
-			servAddr := net.JoinHostPort(host, strconv.Itoa(port))
-			conn, err := net.Dial("tcp", servAddr)
-			if err != nil {
-				t.Fatalf("%d: Dial failed: %v", i, err)
-			}
-			defer conn.Close()
-			// Send an invalid startup message. This should validate that we are talking to
-			// a working PGAdapter instance.
-			err = binary.Write(conn, binary.BigEndian, int32(8))
-			if err != nil {
-				t.Fatalf("Write length failed: %v", err)
-			}
-			err = binary.Write(conn, binary.BigEndian, int32(9999))
-			if err != nil {
-				t.Fatalf("Write startup message failed: %v", err)
-			}
-			buf := make([]byte, 0, 4096)
-			tmp := make([]byte, 256)
-			for {
-				n, err := conn.Read(tmp)
-				if err != nil {
-					if err != io.EOF && !strings.Contains(err.Error(), "connection reset by peer") {
-						t.Fatalf("%d: Read failed: %v", i, err)
-					}
-					break
-				}
-				buf = append(buf, tmp[:n]...)
-			}
-			if g, w := len(buf), 42; g != w {
-				t.Fatalf("%d: Received unexpected buffer length\nGot:  %v\nWant: %v", i, g, w)
-			}
-			if g, w := string(buf[0]), "E"; g != w {
-				t.Fatalf("%d: Received unexpected server response type\nGot:  %v\nWant: %v", i, g, w)
-			}
-			// The encoded message length does not include the message type, which is 1 byte long.
-			if g, w := binary.BigEndian.Uint32(buf[1:5]), uint32(36); g != w {
-				t.Fatalf("%d: Received unexpected server response length\nGot:  %v\nWant: %v", i, g, w)
-			}
-			if g, w := string(buf[20:35]), "Unknown message"; g != w {
-				t.Fatalf("%d: Received unexpected error message\nGot:  %v\nWant: %v", i, g, w)
-			}
-			if g, w := string(buf[37]), "X"; g != w {
-				t.Fatalf("%d: Missing terminate message\nGot:  %v\nWant: %v", i, g, w)
-			}
-			if g, w := binary.BigEndian.Uint32(buf[38:]), uint32(4); g != w {
-				t.Fatalf("%d: Received unexpected server response length\nGot:  %v\nWant: %v", i, g, w)
-			}
-			err = pgadapter.Stop(context.Background())
-			if err != nil {
-				msg := err.Error()
-				if strings.Contains(msg, "removal of container") && strings.Contains(msg, "is already in progress") {
-					// warn and ignore
-					t.Logf("container already being removed: %v", err)
-				} else {
-					t.Fatalf("failed to stop PGAdapter: %v", err)
-				}
-			}
+			runStartTest(t, tc.config)
 		})
+	}
+}
+
+func runStartTest(t *testing.T, config Config) {
+	t.Helper()
+	pgadapter, err := Start(context.Background(), config)
+	if err != nil {
+		t.Fatalf("failed to start PGAdapter: %v", err)
+	}
+	defer func() {
+		_ = pgadapter.Stop(context.Background())
+	}()
+	port, err := pgadapter.GetHostPort()
+	if err != nil {
+		t.Fatalf("failed to get port from PGAdapter: %v", err)
+	}
+	if port == 0 {
+		t.Fatalf("Port should be non-zero")
+	}
+	if pgadapter.container != nil {
+		inspect, err := pgadapter.container.Inspect(context.Background())
+		if err != nil {
+			t.Fatalf("failed to inspect PGAdapter container: %v", err)
+		}
+		bindings := inspect.NetworkSettings.Ports[dockerContainerPort]
+		if len(bindings) == 0 {
+			t.Fatalf("expected port bindings for %s", dockerPortSpec)
+		}
+		for p, portBindings := range inspect.NetworkSettings.Ports {
+			if p != dockerContainerPort {
+				if len(portBindings) > 0 {
+					t.Fatalf("unexpected published port bindings for %s: %+v", p, portBindings)
+				}
+				continue
+			}
+			for _, b := range portBindings {
+				if b.HostIP != loopbackAddr {
+					t.Fatalf("expected HostIP %s for %s, got %s", loopbackAddr, p, b.HostIP)
+				}
+			}
+		}
+		if (config.ConnectToEmulator || config.RequireAuthentication) && inspect.Config != nil {
+			for _, env := range inspect.Config.Env {
+				if strings.HasPrefix(env, "GOOGLE_APPLICATION_CREDENTIALS=") {
+					t.Fatalf("unexpected credentials env in container: %s", env)
+				}
+			}
+		}
+	}
+
+	host := "localhost"
+	if pgadapter.container != nil {
+		host = loopbackHostIP
+	}
+	servAddr := net.JoinHostPort(host, strconv.Itoa(port))
+	conn, err := net.Dial("tcp", servAddr)
+	if err != nil {
+		t.Fatalf("Dial failed: %v", err)
+	}
+	defer conn.Close()
+	// Send an invalid startup message. This should validate that we are talking to
+	// a working PGAdapter instance.
+	err = binary.Write(conn, binary.BigEndian, int32(8))
+	if err != nil {
+		t.Fatalf("Write length failed: %v", err)
+	}
+	err = binary.Write(conn, binary.BigEndian, int32(9999))
+	if err != nil {
+		t.Fatalf("Write startup message failed: %v", err)
+	}
+	buf := make([]byte, 0, 4096)
+	tmp := make([]byte, 256)
+	for {
+		n, err := conn.Read(tmp)
+		if err != nil {
+			if err != io.EOF && !strings.Contains(err.Error(), "connection reset by peer") {
+				t.Fatalf("Read failed: %v", err)
+			}
+			break
+		}
+		buf = append(buf, tmp[:n]...)
+	}
+	if g, w := len(buf), 42; g != w {
+		t.Fatalf("Received unexpected buffer length\nGot:  %v\nWant: %v", g, w)
+	}
+	if g, w := string(buf[0]), "E"; g != w {
+		t.Fatalf("Received unexpected server response type\nGot:  %v\nWant: %v", g, w)
+	}
+	// The encoded message length does not include the message type, which is 1 byte long.
+	if g, w := binary.BigEndian.Uint32(buf[1:5]), uint32(36); g != w {
+		t.Fatalf("Received unexpected server response length\nGot:  %v\nWant: %v", g, w)
+	}
+	if g, w := string(buf[20:35]), "Unknown message"; g != w {
+		t.Fatalf("Received unexpected error message\nGot:  %v\nWant: %v", g, w)
+	}
+	if g, w := string(buf[37]), "X"; g != w {
+		t.Fatalf("Missing terminate message\nGot:  %v\nWant: %v", g, w)
+	}
+	if g, w := binary.BigEndian.Uint32(buf[38:]), uint32(4); g != w {
+		t.Fatalf("Received unexpected server response length\nGot:  %v\nWant: %v", g, w)
+	}
+	err = pgadapter.Stop(context.Background())
+	if err != nil {
+		msg := err.Error()
+		if strings.Contains(msg, "removal of container") && strings.Contains(msg, "is already in progress") {
+			// warn and ignore
+			t.Logf("container already being removed: %v", err)
+		} else {
+			t.Fatalf("failed to stop PGAdapter: %v", err)
+		}
 	}
 }
 
