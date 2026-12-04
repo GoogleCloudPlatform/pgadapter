@@ -16,6 +16,7 @@ package com.google.cloud.spanner.pgadapter.statements;
 
 import com.google.api.core.InternalApi;
 import com.google.cloud.Tuple;
+import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import java.util.Arrays;
 import java.util.function.Supplier;
@@ -31,6 +32,110 @@ import javax.annotation.Nullable;
 @InternalApi
 public final class SqlRewriter {
   private SqlRewriter() {}
+
+  /**
+   * Decides whether a matched {@code functionName(...)} call should be rewritten and what should
+   * replace it.
+   */
+  @FunctionalInterface
+  public interface FunctionCallReplacementSelector {
+    /**
+     * Returns the replacement for the matched call, or {@code null} to leave the call untouched.
+     */
+    @Nullable
+    FunctionCallReplacement select(FunctionCallMatch match);
+  }
+
+  /**
+   * Describes how a matched {@code functionName(...)} call should be replaced, specifying the end
+   * position in the original SQL up to which text is replaced and the replacement SQL string.
+   */
+  public static final class FunctionCallReplacement {
+    private final int replaceUntilPosition;
+    private final String replacementSql;
+
+    private FunctionCallReplacement(int replaceUntilPosition, String replacementSql) {
+      this.replaceUntilPosition = replaceUntilPosition;
+      this.replacementSql =
+          Preconditions.checkNotNull(replacementSql, "Replacement SQL must not be null");
+    }
+
+    /** Replaces just the matched {@code functionName(...)} call with {@code replacementSql}. */
+    public static FunctionCallReplacement replaceCall(
+        FunctionCallMatch match, String replacementSql) {
+      return new FunctionCallReplacement(match.getAfterCloseParenPosition(), replacementSql);
+    }
+
+    /**
+     * Replaces from the start of {@code functionName} through {@code replaceUntilPosition} (for
+     * example, up to the alias after a trailing {@code AS} clause) with {@code replacementSql}.
+     */
+    public static FunctionCallReplacement replaceThrough(
+        int replaceUntilPosition, String replacementSql) {
+      return new FunctionCallReplacement(replaceUntilPosition, replacementSql);
+    }
+  }
+
+  /**
+   * Represents a matched {@code functionName(...)} call and exposes stateful helpers backed by the
+   * active {@link SimpleParser} instance.
+   */
+  public static final class FunctionCallMatch {
+    private final SimpleParser parser;
+    private final int openParenPosition;
+    private final int afterCloseParenPosition;
+    private final boolean hasCachedSingleComma;
+    private final int cachedSingleCommaPosition;
+
+    private FunctionCallMatch(
+        SimpleParser parser,
+        int openParenPosition,
+        int afterCloseParenPosition,
+        boolean hasCachedSingleComma,
+        int cachedSingleCommaPosition) {
+      this.parser = parser;
+      this.openParenPosition = openParenPosition;
+      this.afterCloseParenPosition = afterCloseParenPosition;
+      this.hasCachedSingleComma = hasCachedSingleComma;
+      this.cachedSingleCommaPosition = cachedSingleCommaPosition;
+    }
+
+    public int getAfterCloseParenPosition() {
+      return afterCloseParenPosition;
+    }
+
+    /**
+     * Returns {@code true} if the call has exactly two top-level arguments where the first is
+     * non-empty and the second (trimmed of surrounding whitespace and comments) equals {@code
+     * expectedSecondArg}.
+     */
+    public boolean hasTwoArgsWithSecondEqual(String expectedSecondArg) {
+      if (hasCachedSingleComma) {
+        return cachedSingleCommaPosition >= 0
+            && parser.hasTwoArgsWithSecondEqualAtComma(
+                openParenPosition,
+                afterCloseParenPosition,
+                cachedSingleCommaPosition,
+                expectedSecondArg);
+      }
+      return parser.hasTwoArgsWithSecondEqual(
+          openParenPosition, afterCloseParenPosition, expectedSecondArg);
+    }
+
+    /**
+     * If the call is immediately followed by optional whitespace/comments and an {@code AS} alias
+     * clause, returns the position right before the alias identifier; otherwise returns {@code -1}.
+     */
+    public int findAfterTrailingAs() {
+      int originalPosition = parser.getPos();
+      try {
+        parser.setPos(afterCloseParenPosition);
+        return parser.skipTrailingAs() ? parser.getPos() : -1;
+      } finally {
+        parser.setPos(originalPosition);
+      }
+    }
+  }
 
   /**
    * Applies {@code replacer} only to unquoted, non-comment segments of {@code sql}, preserving
@@ -183,6 +288,38 @@ public final class SqlRewriter {
     return Tuple.of(Boolean.TRUE, result.toString());
   }
 
+  /**
+   * Replaces calls to {@code functionName(...)} occurring outside string literals, double-quoted
+   * identifiers, and SQL comments with {@code replacement}. Parentheses inside nested calls,
+   * literals, and comments within the argument list are balanced properly.
+   */
+  static String replaceFunctionCall(
+      String sql, String functionName, boolean caseInsensitive, String replacement) {
+    return replaceFunctionCall(
+        sql,
+        functionName,
+        caseInsensitive,
+        match -> FunctionCallReplacement.replaceCall(match, replacement));
+  }
+
+  /**
+   * Replaces calls to {@code functionName(...)} occurring outside string literals, double-quoted
+   * identifiers, and SQL comments using {@code replacementSelector}, which receives a {@link
+   * FunctionCallMatch} and returns a {@link FunctionCallReplacement}, or {@code null} to leave the
+   * call untouched.
+   */
+  public static String replaceFunctionCall(
+      String sql,
+      String functionName,
+      boolean caseInsensitive,
+      FunctionCallReplacementSelector replacementSelector) {
+    if (!mightContainFunctionCall(sql, functionName, caseInsensitive)) {
+      return sql;
+    }
+    return new FunctionCallRewriter(sql, functionName, caseInsensitive, replacementSelector)
+        .rewrite();
+  }
+
   private static Matcher createMatcher(Pattern pattern, String sql) {
     Matcher matcher = pattern.matcher(sql);
     matcher.useTransparentBounds(true);
@@ -293,6 +430,32 @@ public final class SqlRewriter {
       result.append(groupValue);
     }
     return cursor;
+  }
+
+  private static boolean mightContainFunctionCall(
+      String sql, String functionName, boolean caseInsensitive) {
+    if (sql == null
+        || functionName == null
+        || functionName.isEmpty()
+        || sql.length() < functionName.length() + 2) {
+      return false;
+    }
+    return caseInsensitive ? containsIgnoreCase(sql, functionName) : sql.contains(functionName);
+  }
+
+  private static boolean containsIgnoreCase(String haystack, String needle) {
+    int needleLength = needle.length();
+    int maxStart = haystack.length() - needleLength;
+    char firstLower = Character.toLowerCase(needle.charAt(0));
+    char firstUpper = Character.toUpperCase(needle.charAt(0));
+    for (int index = 0; index <= maxStart; index++) {
+      char currentChar = haystack.charAt(index);
+      if ((currentChar == firstLower || currentChar == firstUpper)
+          && haystack.regionMatches(true, index, needle, 0, needleLength)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Nullable
@@ -512,6 +675,307 @@ public final class SqlRewriter {
         }
       }
       return earliest;
+    }
+  }
+
+  /**
+   * Single-pass {@code O(N)} rewriter for {@code functionName(...)} calls outside string literals,
+   * double-quoted identifiers, and SQL comments.
+   */
+  private static final class FunctionCallRewriter {
+    private final String sql;
+    private final String functionName;
+    private final boolean caseInsensitive;
+    private final FunctionCallReplacementSelector replacementSelector;
+    private final SimpleParser parser;
+    private ParenSpanCache parenCache;
+    private boolean precededByDot;
+    private StringBuilder result;
+    private int lastAppended;
+
+    private FunctionCallRewriter(
+        String sql,
+        String functionName,
+        boolean caseInsensitive,
+        FunctionCallReplacementSelector replacementSelector) {
+      this.sql = sql;
+      this.functionName = functionName;
+      this.caseInsensitive = caseInsensitive;
+      this.replacementSelector = replacementSelector;
+      this.parser = new SimpleParser(sql);
+    }
+
+    String rewrite() {
+      while (parser.getPos() < sql.length()) {
+        int positionBefore = parser.getPos();
+        if (skipCommentOrLiteral(positionBefore)) {
+          continue;
+        }
+        int openParenPosition = findFunctionCallOpenParen(positionBefore);
+        if (openParenPosition < 0) {
+          advancePastNonCallChar(positionBefore);
+          continue;
+        }
+        if (!rewriteOrSkipCall(positionBefore, openParenPosition)) {
+          break;
+        }
+      }
+      if (result == null) {
+        return sql;
+      }
+      if (lastAppended < sql.length()) {
+        result.append(sql, lastAppended, sql.length());
+      }
+      return result.toString();
+    }
+
+    private boolean skipCommentOrLiteral(int positionBefore) {
+      if (!parser.advanceIfCommentOrLiteral()) {
+        return false;
+      }
+      char startChar = sql.charAt(positionBefore);
+      if (startChar != '-' && startChar != '/') {
+        precededByDot = false;
+      }
+      return true;
+    }
+
+    private void advancePastNonCallChar(int position) {
+      char currentChar = sql.charAt(position);
+      if (!Character.isWhitespace(currentChar)) {
+        precededByDot = currentChar == '.';
+      }
+      parser.setPos(position + 1);
+    }
+
+    private int findFunctionCallOpenParen(int position) {
+      if (!isFunctionNameAt(position)) {
+        return -1;
+      }
+      parser.setPos(position + functionName.length());
+      parser.skipWhitespaces();
+      int scanPosition = parser.getPos();
+      return scanPosition < sql.length() && sql.charAt(scanPosition) == '(' ? scanPosition : -1;
+    }
+
+    private boolean isFunctionNameAt(int position) {
+      if (precededByDot || position + functionName.length() > sql.length()) {
+        return false;
+      }
+      if (position > 0 && SimpleParser.isValidIdentifierChar(sql.charAt(position - 1))) {
+        return false;
+      }
+      return sql.regionMatches(caseInsensitive, position, functionName, 0, functionName.length());
+    }
+
+    private boolean rewriteOrSkipCall(int functionStart, int openParenPosition) {
+      FunctionCallMatch match = createMatch(openParenPosition);
+      if (match == null) {
+        return false;
+      }
+      FunctionCallReplacement replacement = replacementSelector.select(match);
+      if (replacement == null) {
+        markIgnoredCall(openParenPosition, match.getAfterCloseParenPosition());
+        return true;
+      }
+      appendReplacement(functionStart, match.getAfterCloseParenPosition(), replacement);
+      return true;
+    }
+
+    @Nullable
+    private FunctionCallMatch createMatch(int openParenPosition) {
+      int cachedIndex =
+          parenCache == null ? -1 : parenCache.findEntryInIgnoredSpan(parser, openParenPosition);
+      if (cachedIndex >= 0) {
+        return new FunctionCallMatch(
+            parser,
+            openParenPosition,
+            parenCache.afterCloseParenPosition(cachedIndex),
+            true,
+            parenCache.singleCommaPosition(cachedIndex));
+      }
+      parser.setPos(openParenPosition);
+      if (!parser.skipToMatchingCloseParen()) {
+        // Unclosed '(' reaches EOF; stop scanning to remain O(N) on invalid SQL.
+        return null;
+      }
+      return new FunctionCallMatch(parser, openParenPosition, parser.getPos(), false, -1);
+    }
+
+    private void markIgnoredCall(int openParenPosition, int afterCloseParenPosition) {
+      if (parenCache == null) {
+        parenCache = new ParenSpanCache();
+      }
+      parenCache.markIgnoredCall(openParenPosition, afterCloseParenPosition);
+      parser.setPos(openParenPosition + 1);
+      precededByDot = false;
+    }
+
+    private void appendReplacement(
+        int functionStart, int afterCloseParenPosition, FunctionCallReplacement replacement) {
+      int replaceUntilPosition =
+          validateReplaceUntilPosition(replacement.replaceUntilPosition, afterCloseParenPosition);
+      if (result == null) {
+        result = new StringBuilder(sql.length());
+      }
+      result.append(sql, lastAppended, functionStart);
+      result.append(replacement.replacementSql);
+      lastAppended = replaceUntilPosition;
+      parser.setPos(replaceUntilPosition);
+      precededByDot = false;
+    }
+
+    private int validateReplaceUntilPosition(
+        int replaceUntilPosition, int afterCloseParenPosition) {
+      if (replaceUntilPosition < afterCloseParenPosition || replaceUntilPosition > sql.length()) {
+        throw new IllegalArgumentException(
+            "Invalid replaceUntilPosition: "
+                + replaceUntilPosition
+                + " (afterCloseParen="
+                + afterCloseParenPosition
+                + ")");
+      }
+      return replaceUntilPosition;
+    }
+  }
+
+  /**
+   * Pre-ordered index of balanced parentheses within an ignored outer function call span, keeping
+   * nested call scanning and single-comma checks {@code O(N)} in worst-case nesting depth.
+   */
+  private static final class ParenSpanCache {
+    private static final int INITIAL_CAPACITY = 16;
+
+    private int ignoredSpanStart = -1;
+    private int ignoredSpanEnd = -1;
+    private int rangeStart = -1;
+    private int rangeEnd = -1;
+    private int count;
+    private int cursor;
+    private int[] openPositions = new int[0];
+    private int[] afterClosePositions = new int[0];
+    private int[] singleCommaPositions = new int[0];
+
+    private int[] stackEntryIndices = new int[0];
+    private int[] stackCommaCounts = new int[0];
+    private int[] stackFirstCommaPositions = new int[0];
+
+    void markIgnoredCall(int openParenPosition, int afterCloseParenPosition) {
+      if (openParenPosition < ignoredSpanStart || openParenPosition >= ignoredSpanEnd) {
+        ignoredSpanStart = openParenPosition + 1;
+        ignoredSpanEnd = afterCloseParenPosition - 1;
+      }
+    }
+
+    int findEntryInIgnoredSpan(SimpleParser parser, int openParenPosition) {
+      if (openParenPosition < ignoredSpanStart || openParenPosition >= ignoredSpanEnd) {
+        return -1;
+      }
+      if (!covers(openParenPosition)) {
+        scanBalancedSpan(parser, ignoredSpanStart, ignoredSpanEnd);
+      }
+      return findIndex(openParenPosition);
+    }
+
+    private boolean covers(int openParenPosition) {
+      return openParenPosition >= rangeStart && openParenPosition < rangeEnd;
+    }
+
+    private void scanBalancedSpan(SimpleParser parser, int spanStart, int spanEnd) {
+      rangeStart = spanStart;
+      rangeEnd = spanEnd;
+      count = 0;
+      cursor = 0;
+      String sql = parser.getSql();
+      int originalPosition = parser.getPos();
+      try {
+        parser.setPos(spanStart);
+        int stackDepth = 0;
+        while (parser.getPos() < spanEnd) {
+          if (parser.advanceIfCommentOrLiteral()) {
+            continue;
+          }
+          int currentPosition = parser.getPos();
+          char currentChar = sql.charAt(currentPosition);
+          if (currentChar == '(') {
+            stackDepth = pushOpenParen(currentPosition, stackDepth);
+          } else if (currentChar == ',' && stackDepth > 0) {
+            recordComma(stackDepth - 1, currentPosition);
+          } else if (currentChar == ')' && stackDepth > 0) {
+            stackDepth = popCloseParen(stackDepth, currentPosition);
+          }
+          parser.setPos(currentPosition + 1);
+        }
+      } finally {
+        parser.setPos(originalPosition);
+      }
+    }
+
+    private int pushOpenParen(int openParenPosition, int stackDepth) {
+      ensureEntryCapacity(count + 1);
+      ensureStackCapacity(stackDepth + 1);
+      int entryIndex = count++;
+      openPositions[entryIndex] = openParenPosition;
+      stackEntryIndices[stackDepth] = entryIndex;
+      stackCommaCounts[stackDepth] = 0;
+      stackFirstCommaPositions[stackDepth] = -1;
+      return stackDepth + 1;
+    }
+
+    private void recordComma(int top, int commaPosition) {
+      stackCommaCounts[top]++;
+      if (stackCommaCounts[top] == 1) {
+        stackFirstCommaPositions[top] = commaPosition;
+      }
+    }
+
+    private int popCloseParen(int stackDepth, int closeParenPosition) {
+      int top = stackDepth - 1;
+      int entryIndex = stackEntryIndices[top];
+      afterClosePositions[entryIndex] = closeParenPosition + 1;
+      singleCommaPositions[entryIndex] =
+          stackCommaCounts[top] == 1 ? stackFirstCommaPositions[top] : -1;
+      return top;
+    }
+
+    private int findIndex(int openParenPosition) {
+      while (cursor < count && openPositions[cursor] < openParenPosition) {
+        cursor++;
+      }
+      return cursor < count && openPositions[cursor] == openParenPosition ? cursor : -1;
+    }
+
+    int afterCloseParenPosition(int entryIndex) {
+      return afterClosePositions[entryIndex];
+    }
+
+    int singleCommaPosition(int entryIndex) {
+      return singleCommaPositions[entryIndex];
+    }
+
+    private void ensureEntryCapacity(int requiredCapacity) {
+      if (requiredCapacity <= openPositions.length) {
+        return;
+      }
+      int nextCapacity = growCapacity(openPositions.length, requiredCapacity);
+      openPositions = Arrays.copyOf(openPositions, nextCapacity);
+      afterClosePositions = Arrays.copyOf(afterClosePositions, nextCapacity);
+      singleCommaPositions = Arrays.copyOf(singleCommaPositions, nextCapacity);
+    }
+
+    private void ensureStackCapacity(int requiredCapacity) {
+      if (requiredCapacity <= stackEntryIndices.length) {
+        return;
+      }
+      int nextCapacity = growCapacity(stackEntryIndices.length, requiredCapacity);
+      stackEntryIndices = Arrays.copyOf(stackEntryIndices, nextCapacity);
+      stackCommaCounts = Arrays.copyOf(stackCommaCounts, nextCapacity);
+      stackFirstCommaPositions = Arrays.copyOf(stackFirstCommaPositions, nextCapacity);
+    }
+
+    private static int growCapacity(int currentLength, int requiredCapacity) {
+      int grown = currentLength == 0 ? INITIAL_CAPACITY : currentLength * 2;
+      return Math.max(grown, requiredCapacity);
     }
   }
 }

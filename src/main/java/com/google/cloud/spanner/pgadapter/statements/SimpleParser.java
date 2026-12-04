@@ -754,7 +754,7 @@ public class SimpleParser {
     return Character.isLetter(c) || c == '_';
   }
 
-  private static boolean isValidIdentifierChar(char c) {
+  static boolean isValidIdentifierChar(char c) {
     return isValidIdentifierFirstChar(c) || Character.isDigit(c) || c == '$';
   }
 
@@ -1206,5 +1206,147 @@ public class SimpleParser {
       return false;
     }
     return pos > positionBefore;
+  }
+
+  /**
+   * Starting with {@code pos} at {@code '('}, advances {@code pos} past the matching {@code ')'}
+   * while skipping comments and string/quoted-identifier literals. Returns {@code true} if a
+   * matching {@code ')'} was found, or {@code false} if the end of SQL was reached first.
+   */
+  boolean skipToMatchingCloseParen() {
+    if (pos >= sql.length() || sql.charAt(pos) != '(') {
+      return false;
+    }
+    pos++;
+    int depth = 1;
+    while (pos < sql.length() && depth > 0) {
+      if (advanceIfCommentOrLiteral()) {
+        continue;
+      }
+      char currentChar = sql.charAt(pos);
+      if (currentChar == '(') {
+        depth++;
+      } else if (currentChar == ')') {
+        depth--;
+      }
+      pos++;
+    }
+    return depth == 0;
+  }
+
+  /**
+   * Advances {@code pos} past optional whitespace/comments, a case-insensitive {@code AS} keyword
+   * followed by whitespace, a comment, or a double-quoted identifier, and trailing
+   * whitespace/comments. Restores {@code pos} and returns {@code false} if no {@code AS} clause
+   * with a following alias token is present.
+   */
+  boolean skipTrailingAs() {
+    int originalPosition = pos;
+    if (eatKeyword("as")) {
+      skipWhitespaces();
+      if (pos < sql.length()
+          && (sql.charAt(pos) == DOUBLE_QUOTE || isValidIdentifierFirstChar(sql.charAt(pos)))) {
+        return true;
+      }
+    }
+    pos = originalPosition;
+    return false;
+  }
+
+  /**
+   * Returns {@code true} if the parenthesized argument list {@code [openParenPosition,
+   * afterCloseParenPosition)} has exactly two top-level arguments where the first is non-empty and
+   * the second (trimmed of surrounding whitespace and comments) equals {@code expectedSecondArg}.
+   */
+  boolean hasTwoArgsWithSecondEqual(
+      int openParenPosition, int afterCloseParenPosition, String expectedSecondArg) {
+    if (Strings.isNullOrEmpty(expectedSecondArg)) {
+      return false;
+    }
+    int argsEnd = afterCloseParenPosition - 1;
+    if (argsEnd <= openParenPosition + 1) {
+      return false;
+    }
+    int originalPosition = pos;
+    try {
+      pos = openParenPosition + 1;
+      skipWhitespaces();
+      int firstArgStart = pos;
+      int commaPosition = findSingleTopLevelComma(argsEnd);
+      return hasValidSecondArgAfterComma(firstArgStart, commaPosition, argsEnd, expectedSecondArg);
+    } finally {
+      pos = originalPosition;
+    }
+  }
+
+  /**
+   * Variant of {@link #hasTwoArgsWithSecondEqual(int, int, String)} that reuses the already-known
+   * position of the single top-level comma so deeply nested ignored calls avoid {@code O(N^2)}
+   * scans.
+   */
+  boolean hasTwoArgsWithSecondEqualAtComma(
+      int openParenPosition,
+      int afterCloseParenPosition,
+      int singleCommaPosition,
+      String expectedSecondArg) {
+    if (Strings.isNullOrEmpty(expectedSecondArg)) {
+      return false;
+    }
+    int argsEnd = afterCloseParenPosition - 1;
+    if (singleCommaPosition <= openParenPosition + 1 || singleCommaPosition >= argsEnd) {
+      return false;
+    }
+    int originalPosition = pos;
+    try {
+      pos = openParenPosition + 1;
+      skipWhitespaces();
+      return hasValidSecondArgAfterComma(pos, singleCommaPosition, argsEnd, expectedSecondArg);
+    } finally {
+      pos = originalPosition;
+    }
+  }
+
+  private boolean hasValidSecondArgAfterComma(
+      int firstArgStart, int commaPosition, int argsEnd, String expectedSecondArg) {
+    if (commaPosition <= firstArgStart) {
+      return false;
+    }
+    pos = commaPosition + 1;
+    return matchesExactTokenBefore(expectedSecondArg, argsEnd);
+  }
+
+  private int findSingleTopLevelComma(int endPosition) {
+    int depth = 0;
+    int commaPosition = -1;
+    while (pos < endPosition) {
+      if (advanceIfCommentOrLiteral()) {
+        continue;
+      }
+      char currentChar = sql.charAt(pos);
+      if (currentChar == '(') {
+        depth++;
+      } else if (currentChar == ')') {
+        depth--;
+      } else if (currentChar == ',' && depth == 0) {
+        if (commaPosition >= 0) {
+          return -1;
+        }
+        commaPosition = pos;
+      }
+      pos++;
+    }
+    return commaPosition;
+  }
+
+  private boolean matchesExactTokenBefore(String expectedToken, int endPosition) {
+    skipWhitespaces();
+    int tokenStart = pos;
+    if (tokenStart + expectedToken.length() > endPosition
+        || !sql.regionMatches(false, tokenStart, expectedToken, 0, expectedToken.length())) {
+      return false;
+    }
+    pos = tokenStart + expectedToken.length();
+    skipWhitespaces();
+    return pos == endPosition;
   }
 }
