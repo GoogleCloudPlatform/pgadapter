@@ -507,6 +507,44 @@ public class ClientAutoDetector {
               .addAll(DEFAULT_CHECK_PG_CATALOG_PREFIXES)
               .add("_prisma_migrations")
               .build();
+      private final ImmutableList<QueryPartReplacer> ddlReplacements =
+          ImmutableList.of(
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile("(?<=\\s)_prisma_migrations"), "prisma_migrations"),
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile("([\\s,()])timestamp([\\s,()])", Pattern.CASE_INSENSITIVE),
+                  "$1timestamptz$2"),
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile(
+                      "(?<![\\p{L}\\w.$'])timestamptz\\s*+\\(\\s*+\\d++\\s*+\\)(?![\\p{L}\\w.$\"'])",
+                      Pattern.CASE_INSENSITIVE),
+                  "timestamptz"),
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile(
+                      "(?<![\\p{L}\\w.$'])numeric\\s*+\\(\\s*+\\d++\\s*+(?:,\\s*+[+-]?\\d++\\s*+)?+\\)(?![\\p{L}\\w.$\"'])",
+                      Pattern.CASE_INSENSITIVE),
+                  "numeric"),
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile(
+                      "(?<![\\p{L}\\w.$'])decimal\\s*+\\(\\s*+\\d++\\s*+(?:,\\s*+[+-]?\\d++\\s*+)?+\\)(?![\\p{L}\\w.$\"'])",
+                      Pattern.CASE_INSENSITIVE),
+                  "numeric"),
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile(
+                      "(?<![\\p{L}\\w.$\"'])CONSTRAINT(?:\\s++[\\p{L}_][\\p{L}\\d_$]*+\\s++|\\s*+\"(?:[^\"]++|\"\")++\"\\s*+)"
+                          + "PRIMARY\\s++KEY\\s*+\\(",
+                      Pattern.CASE_INSENSITIVE),
+                  "PRIMARY KEY ("),
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile("\\bON\\s++DELETE\\s++RESTRICT\\b"), ""),
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile("\\bON\\s++UPDATE\\s++CASCADE\\b"), ""));
+      // This ensures that Prisma sees the 'prisma_migrations' table as '_prisma_migrations'.
+      private final ImmutableList<QueryPartReplacer> queryPartReplacements =
+          ImmutableList.of(
+              RegexQueryPartReplacer.replace(
+                  Pattern.compile("SELECT\\s++tbl\\.relname\\s++AS\\s++table_name"),
+                  "SELECT replace(tbl.relname, 'prisma_migrations', '_prisma_migrations') AS table_name"));
 
       @Override
       boolean isClient(List<String> orderedParameterKeys, Map<String, String> parameters) {
@@ -544,35 +582,12 @@ public class ClientAutoDetector {
 
       @Override
       public ImmutableList<QueryPartReplacer> getDdlReplacements() {
-        return ImmutableList.of(
-            RegexQueryPartReplacer.replace(
-                Pattern.compile("(\\s+)_prisma_migrations"), "$1prisma_migrations"),
-            RegexQueryPartReplacer.replace(
-                Pattern.compile("([\\s,()])timestamp([\\s,()])", Pattern.CASE_INSENSITIVE),
-                "$1timestamptz$2"),
-            RegexQueryPartReplacer.replace(
-                Pattern.compile("([\\s,()])timestamptz\\(.*\\)([\\s,])", Pattern.CASE_INSENSITIVE),
-                "$1timestamptz$2"),
-            RegexQueryPartReplacer.replace(
-                Pattern.compile("([\\s,()])numeric\\(.*\\)([\\s,])", Pattern.CASE_INSENSITIVE),
-                "$1numeric$2"),
-            RegexQueryPartReplacer.replace(
-                Pattern.compile("([\\s,()])decimal\\(.*\\)([\\s,])", Pattern.CASE_INSENSITIVE),
-                "$1numeric$2"),
-            RegexQueryPartReplacer.replace(
-                Pattern.compile("CONSTRAINT\\s+.*\\s+PRIMARY KEY\\s*\\(", Pattern.CASE_INSENSITIVE),
-                "PRIMARY KEY ("),
-            RegexQueryPartReplacer.replace(Pattern.compile("ON\\s+DELETE\\s+RESTRICT"), ""),
-            RegexQueryPartReplacer.replace(Pattern.compile("ON\\s+UPDATE\\s+CASCADE"), ""));
+        return ddlReplacements;
       }
 
       @Override
       public ImmutableList<QueryPartReplacer> getQueryPartReplacements() {
-        // This ensures that Prisma sees the 'prisma_migrations" table as '_prisma_migrations'.
-        return ImmutableList.of(
-            RegexQueryPartReplacer.replace(
-                Pattern.compile("SELECT\\s+" + "tbl\\.relname\\s+AS\\s+table_name"),
-                "SELECT replace(tbl.relname, 'prisma_migrations', '_prisma_migrations') AS table_name"));
+        return queryPartReplacements;
       }
     },
     GOLANG_MIGRATE {

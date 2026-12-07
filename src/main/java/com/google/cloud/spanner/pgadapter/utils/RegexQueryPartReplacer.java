@@ -15,6 +15,7 @@
 package com.google.cloud.spanner.pgadapter.utils;
 
 import com.google.cloud.Tuple;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Suppliers;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -76,6 +77,11 @@ public class RegexQueryPartReplacer implements QueryPartReplacer {
     this.replacement = replacement;
     this.replacementStatus = replacementStatus;
     this.replaceEntireStatement = replaceEntireStatement;
+  }
+
+  @VisibleForTesting
+  Pattern getPattern() {
+    return pattern;
   }
 
   @Override

@@ -29,7 +29,9 @@ import com.google.cloud.spanner.connection.AbstractStatementParser.ParsedStateme
 import com.google.cloud.spanner.pgadapter.session.SessionState;
 import com.google.cloud.spanner.pgadapter.statements.DdlExecutor.Table;
 import com.google.cloud.spanner.pgadapter.statements.SimpleParser.TableOrIndexName;
+import com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.WellKnownClient;
 import com.google.cloud.spanner.pgadapter.utils.RegexQueryPartReplacer;
+import com.google.common.base.Strings;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import java.util.regex.Pattern;
@@ -424,6 +426,238 @@ public class DdlExecutorTest {
         applyReplacers(
             ddlExecutorWithReplacements,
             "create table databasechangelog_replaced (id bigint primary key)"));
+  }
+
+  @Test
+  public void testPrismaDdlReplacements() {
+    assertSame(
+        WellKnownClient.PRISMA.getDdlReplacements(), WellKnownClient.PRISMA.getDdlReplacements());
+
+    DdlExecutor prismaDdlExecutor =
+        new DdlExecutor(mock(BackendConnection.class), WellKnownClient.PRISMA::getDdlReplacements);
+
+    assertEquals(
+        "CREATE TABLE prisma_migrations (\n"
+            + "    \"id\" TEXT NOT NULL,\n"
+            + "    \"createdAt\" timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,\n"
+            + "    \"updatedAt\" timestamptz NOT NULL,\n"
+            + "    \"marketingBudget\" numeric,\n"
+            + "    \"price\" numeric,\n"
+            + "    PRIMARY KEY (\"id\")\n"
+            + ")",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE _prisma_migrations (\n"
+                + "    \"id\" TEXT NOT NULL,\n"
+                + "    \"createdAt\" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,\n"
+                + "    \"updatedAt\" TIMESTAMPTZ(6) NOT NULL,\n"
+                + "    \"marketingBudget\" DECIMAL(65,30),\n"
+                + "    \"price\" NUMERIC(10, 2),\n"
+                + "    CONSTRAINT \"Singer_pkey\" PRIMARY KEY (\"id\")\n"
+                + ")"));
+
+    // Composite PK, unquoted/quoted names (spaces, escaped quotes, Unicode), zero-space quotes,
+    // ALTER TABLE ADD CONSTRAINT, unquoted 'if' table name, multiple precision columns on one line,
+    // and trailing ')'.
+    assertEquals(
+        "CREATE TABLE \"Track\" (\"id\" TEXT, \"n\" BIGINT, PRIMARY KEY (\"id\",\"n\"))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"Track\" (\"id\" TEXT, \"n\" BIGINT, "
+                + "constraint \"Track_pkey\" primary   key (\"id\",\"n\"))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (a numeric, b numeric, PRIMARY KEY (\"id\"))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (a NUMERIC(10,2), b DECIMAL(65,30), "
+                + "CONSTRAINT \"my primary key\" PRIMARY KEY (\"id\"))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (a numeric, b numeric, c my_decimal(10,2), d pg_catalog.decimal(10,2))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (a NUMERIC(10), b NUMERIC(10, -2), "
+                + "c my_decimal(10,2), d pg_catalog.decimal(10,2))"));
+    assertEquals(
+        "CREATE TABLE if (id int, PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE if (id int, CONSTRAINT if_pkey PRIMARY KEY (id))"));
+
+    // Unquoted table/view named 'timestamptz' must not have its parenthesized column list
+    // stripped.
+    assertEquals(
+        "CREATE TABLE timestamptz (id bigint, PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE timestamptz (id bigint, CONSTRAINT timestamptz_pkey PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE INDEX idx ON timestamptz (id)",
+        applyReplacers(prismaDdlExecutor, "CREATE INDEX idx ON timestamptz (id)"));
+    assertEquals(
+        "ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (x) REFERENCES timestamptz (id)",
+        applyReplacers(
+            prismaDdlExecutor,
+            "ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (x) REFERENCES timestamptz (id)"));
+    assertEquals(
+        "CREATE TABLE \"T\" (id int, PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (id int, CONSTRAINT \"a\"\"b\" PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (id int, PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (id int, CONSTRAINT \"a\"\"\" PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (id int, PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (id int, CONSTRAINT \"\"\"\" PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (id int, PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (id int, CONSTRAINT \"pk_😀\" PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (id int, PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (id int, CONSTRAINT custom_pk PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE t(id int,PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE t(id int,CONSTRAINT\"t_pkey\"PRIMARY KEY(id))"));
+    assertEquals(
+        "ALTER TABLE \"T\" ADD PRIMARY KEY (\"id\")",
+        applyReplacers(
+            prismaDdlExecutor, "ALTER TABLE \"T\" ADD CONSTRAINT \"T_pkey\" PRIMARY KEY (\"id\")"));
+    assertEquals(
+        "CREATE TABLE \"T\" (a numeric)",
+        applyReplacers(prismaDdlExecutor, "CREATE TABLE \"T\" (a NUMERIC(10,2))"));
+
+    // Non-PK constraints alongside PK and malformed/non-matching constraint clauses.
+    assertEquals(
+        "CREATE TABLE \"Concert\" (\"id\" TEXT, PRIMARY KEY (\"id\"), "
+            + "CONSTRAINT chk_time CHECK (\"endTime\" > \"startTime\"))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"Concert\" (\"id\" TEXT, CONSTRAINT \"Concert_pkey\" PRIMARY KEY (\"id\"), "
+                + "CONSTRAINT chk_time CHECK (\"endTime\" > \"startTime\"))"));
+    assertEquals(
+        "CREATE TABLE \"Concert\" (\"id\" TEXT, "
+            + "CONSTRAINT chk_time CHECK (\"endTime\" > \"startTime\"), PRIMARY KEY (\"id\"))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"Concert\" (\"id\" TEXT, "
+                + "CONSTRAINT chk_time CHECK (\"endTime\" > \"startTime\"), "
+                + "CONSTRAINT \"Concert_pkey\" PRIMARY KEY (\"id\"))"));
+    assertEquals(
+        "CREATE TABLE t (id int, CONSTRAINT \"\" PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE t (id int, CONSTRAINT \"\" PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE t (id int, CONSTRAINT \"\"\" PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE t (id int, CONSTRAINT \"\"\" PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE t (CONSTRAINT PRIMARY KEY (id))",
+        applyReplacers(prismaDdlExecutor, "CREATE TABLE t (CONSTRAINT PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE t (id int, CONSTRAINT 123 PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE t (id int, CONSTRAINT 123 PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE t (id int, MY_CONSTRAINT pk PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE t (id int, MY_CONSTRAINT pk PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE t (id int, t.constraint pk PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE t (id int, t.constraint pk PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE t (id int, caféCONSTRAINT pk PRIMARY KEY (id))",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE t (id int, caféCONSTRAINT pk PRIMARY KEY (id))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (\"col\"numeric, arr numeric[])",
+        applyReplacers(
+            prismaDdlExecutor, "CREATE TABLE \"T\" (\"col\"DECIMAL(10,2), arr DECIMAL(65,30)[])"));
+    assertEquals(
+        "CREATE TABLE t (id int, fmt text DEFAULT 'decimal(10,2)', \"decimal(10,2)\" text)",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE t (id int, fmt text DEFAULT 'decimal(10,2)', \"decimal(10,2)\" text)"));
+    assertEquals(
+        "CREATE TABLE t (id int, \"decimal(10,2)_col\" text, \"numeric(10,2)_col\" text, \"timestamptz(6)_col\" text)",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE t (id int, \"decimal(10,2)_col\" text, \"numeric(10,2)_col\" text, \"timestamptz(6)_col\" text)"));
+    assertEquals(
+        "CREATE TABLE t (a NUMERIC(10,2)NOT NULL, b DECIMAL(65,30)DEFAULT 0, c TIMESTAMPTZ(6)NOT NULL)",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE t (a NUMERIC(10,2)NOT NULL, b DECIMAL(65,30)DEFAULT 0, c TIMESTAMPTZ(6)NOT NULL)"));
+    assertEquals(
+        "CREATE TABLE t (id int, a cafédecimal(10,2), b cafénumeric(10,2), c cafétimestamptz(6))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE t (id int, a cafédecimal(10,2), b cafénumeric(10,2), c cafétimestamptz(6))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (\"id\" TEXT, \"constraint\" TEXT DEFAULT 'a\"PRIMARY KEY (id)')",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (\"id\" TEXT, \"constraint\" TEXT DEFAULT 'a\"PRIMARY KEY (id)')"));
+    assertEquals(
+        "CREATE TABLE \"T\" (\"id\" TEXT, \"constraint\" TEXT DEFAULT 'x', CONSTRAINT \"PRIMARY KEY (\" CHECK (\"id\" <> ''))",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (\"id\" TEXT, \"constraint\" TEXT DEFAULT 'x', CONSTRAINT \"PRIMARY KEY (\" CHECK (\"id\" <> ''))"));
+    assertEquals(
+        "CREATE TABLE \"T\" (\"id\" TEXT, \"note\" TEXT DEFAULT 'CONSTRAINT pk PRIMARY KEY (id)', \"CONSTRAINT pk PRIMARY KEY (id)\" TEXT)",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE \"T\" (\"id\" TEXT, \"note\" TEXT DEFAULT 'CONSTRAINT pk PRIMARY KEY (id)', \"CONSTRAINT pk PRIMARY KEY (id)\" TEXT)"));
+
+    // Foreign key constraints are preserved while ON DELETE RESTRICT / ON UPDATE CASCADE are
+    // stripped (respecting word boundaries).
+    assertEquals(
+        "ALTER TABLE \"Album\" ADD CONSTRAINT \"Album_singerId_fkey\" FOREIGN KEY (\"singerId\") "
+            + "REFERENCES \"Singer\"(\"id\")  ",
+        applyReplacers(
+            prismaDdlExecutor,
+            "ALTER TABLE \"Album\" ADD CONSTRAINT \"Album_singerId_fkey\" FOREIGN KEY (\"singerId\") "
+                + "REFERENCES \"Singer\"(\"id\") ON DELETE RESTRICT ON UPDATE CASCADE"));
+    assertEquals(
+        "CREATE TABLE t (note text DEFAULT 'ON DELETE RESTRICTED ON UPDATE CASCADED')",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE t (note text DEFAULT 'ON DELETE RESTRICTED ON UPDATE CASCADED')"));
+  }
+
+  @Test
+  public void testPrismaDdlReplacements_PathologicalInputs() {
+    DdlExecutor prismaDdlExecutor =
+        new DdlExecutor(mock(BackendConnection.class), WellKnownClient.PRISMA::getDdlReplacements);
+
+    String spaces = Strings.repeat(" ", 50000);
+    String[] pathologicalInputs =
+        new String[] {
+          "CREATE TABLE t (CONSTRAINT" + spaces,
+          "CREATE TABLE t (CONSTRAINT" + spaces + "PRIMARY KEY",
+          "CREATE TABLE t (CONSTRAINT \"unclosed" + spaces + "PRIMARY",
+          "CREATE TABLE t (CONSTRAINT \"" + Strings.repeat("\"", 50000),
+          "CREATE TABLE t (" + Strings.repeat("CONSTRAINT ", 10000) + ")",
+          "CREATE TABLE t (" + spaces + ")",
+          "CREATE TABLE t (" + Strings.repeat("NUMERIC(", 5000),
+          "CREATE TABLE t (NUMERIC(" + spaces,
+          "CREATE TABLE t (NUMERIC(10" + spaces,
+          "CREATE TABLE t (" + Strings.repeat("DECIMAL(", 5000),
+          "CREATE TABLE t (" + Strings.repeat("TIMESTAMPTZ(", 5000),
+          "CREATE TABLE t (ON" + spaces + "DELETE" + spaces,
+          "CREATE TABLE t (ON" + spaces + "UPDATE" + spaces
+        };
+    for (String input : pathologicalInputs) {
+      assertEquals(input, applyReplacers(prismaDdlExecutor, input));
+    }
   }
 
   @Test
