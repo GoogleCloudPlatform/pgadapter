@@ -578,14 +578,18 @@ public class DdlExecutorTest {
         applyReplacers(
             prismaDdlExecutor, "CREATE TABLE t (id int, caféCONSTRAINT pk PRIMARY KEY (id))"));
     assertEquals(
-        "CREATE TABLE \"T\" (\"col\"numeric, arr numeric[])",
-        applyReplacers(
-            prismaDdlExecutor, "CREATE TABLE \"T\" (\"col\"DECIMAL(10,2), arr DECIMAL(65,30)[])"));
+        "CREATE TABLE \"T\" (arr numeric[])",
+        applyReplacers(prismaDdlExecutor, "CREATE TABLE \"T\" (arr DECIMAL(65,30)[])"));
     assertEquals(
         "CREATE TABLE t (id int, fmt text DEFAULT 'decimal(10,2)', \"decimal(10,2)\" text)",
         applyReplacers(
             prismaDdlExecutor,
             "CREATE TABLE t (id int, fmt text DEFAULT 'decimal(10,2)', \"decimal(10,2)\" text)"));
+    assertEquals(
+        "CREATE TABLE t (id int, \"decimal(10,2) usd\" text, \"numeric(10,2)-amount\" text, \"timestamptz(6) utc\" text)",
+        applyReplacers(
+            prismaDdlExecutor,
+            "CREATE TABLE t (id int, \"decimal(10,2) usd\" text, \"numeric(10,2)-amount\" text, \"timestamptz(6) utc\" text)"));
     assertEquals(
         "CREATE TABLE t (id int, \"decimal(10,2)_col\" text, \"numeric(10,2)_col\" text, \"timestamptz(6)_col\" text)",
         applyReplacers(

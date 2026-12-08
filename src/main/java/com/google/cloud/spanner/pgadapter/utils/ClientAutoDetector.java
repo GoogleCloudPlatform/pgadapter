@@ -516,17 +516,17 @@ public class ClientAutoDetector {
                   "$1timestamptz$2"),
               RegexQueryPartReplacer.replace(
                   Pattern.compile(
-                      "(?<![\\p{L}\\w.$'])timestamptz\\s*+\\(\\s*+\\d++\\s*+\\)(?![\\p{L}\\w.$\"'])",
+                      "(?<![\\p{L}\\w.$\"'])timestamptz\\s*+\\(\\s*+\\d++\\s*+\\)(?![\\p{L}\\w.$\"'])",
                       Pattern.CASE_INSENSITIVE),
                   "timestamptz"),
               RegexQueryPartReplacer.replace(
                   Pattern.compile(
-                      "(?<![\\p{L}\\w.$'])numeric\\s*+\\(\\s*+\\d++\\s*+(?:,\\s*+[+-]?\\d++\\s*+)?+\\)(?![\\p{L}\\w.$\"'])",
+                      "(?<![\\p{L}\\w.$\"'])numeric\\s*+\\(\\s*+\\d++\\s*+(?:,\\s*+[+-]?\\d++\\s*+)?+\\)(?![\\p{L}\\w.$\"'])",
                       Pattern.CASE_INSENSITIVE),
                   "numeric"),
               RegexQueryPartReplacer.replace(
                   Pattern.compile(
-                      "(?<![\\p{L}\\w.$'])decimal\\s*+\\(\\s*+\\d++\\s*+(?:,\\s*+[+-]?\\d++\\s*+)?+\\)(?![\\p{L}\\w.$\"'])",
+                      "(?<![\\p{L}\\w.$\"'])decimal\\s*+\\(\\s*+\\d++\\s*+(?:,\\s*+[+-]?\\d++\\s*+)?+\\)(?![\\p{L}\\w.$\"'])",
                       Pattern.CASE_INSENSITIVE),
                   "numeric"),
               RegexQueryPartReplacer.replace(
