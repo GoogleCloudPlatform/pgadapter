@@ -86,8 +86,7 @@ public class ArrayLiteralParser {
       return new ArrayList<>(0);
     }
 
-    List<String> result =
-        expectedElements > 0 ? new ArrayList<>(expectedElements) : new ArrayList<>();
+    List<String> result = new ArrayList<>();
     while (true) {
       skipWhitespace();
       if (position >= length) {
