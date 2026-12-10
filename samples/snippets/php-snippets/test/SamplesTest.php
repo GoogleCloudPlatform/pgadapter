@@ -35,15 +35,23 @@ require '../samples/data_boost.php';
 require '../samples/partitioned_dml.php';
 
 use PHPUnit\Framework\TestCase;
-use Testcontainers\Container\GenericContainer;
-use Testcontainers\Wait\WaitForLog;
 
 class SamplesTest extends TestCase
 {
+    private ?string $container_id = null;
+
+    protected function tearDown(): void
+    {
+        if ($this->container_id !== null) {
+            stop_pg_adapter($this->container_id);
+            $this->container_id = null;
+        }
+    }
+
     function test_run_samples(): void
     {
-        [$pg_adapter, $port] = start_pg_adapter();
-        $host = "localhost";
+        [$this->container_id, $port] = start_pg_adapter();
+        $host = "127.0.0.1";
         $database = "test-database";
 
         ob_start();
@@ -134,8 +142,6 @@ class SamplesTest extends TestCase
         ob_start();
         execute_partitioned_dml($host, $port, $database);
         $this->assertEquals("Updated at least 3 albums\n", ob_get_clean());
-        
-        $pg_adapter->stop();
     }
     
 }
@@ -145,15 +151,82 @@ function start_pg_adapter(): array
     // The 'pgadapter-emulator' Docker image is a combined Docker image of PGAdapter + the Spanner emulator.
     // This Docker image automatically creates any Spanner instance and database that you try to connect to,
     // which means that you don't have to manually create the instance/database before connecting to it.
-    $pg_adapter = new GenericContainer("gcr.io/cloud-spanner-pg-adapter/pgadapter-emulator");
-    // Map port '5432' in the container to a random port on the host.
-    $pg_adapter->withExposedPorts(5432);
-    $pg_adapter->withWait(new WaitForLog("Server started on port"));
-    $container = $pg_adapter->start();
+    [$exit_code, $stdout, $stderr] = run_docker_command([
+        'run', '-d', '--rm', '-p', '127.0.0.1::5432',
+        'gcr.io/cloud-spanner-pg-adapter/pgadapter-emulator',
+    ]);
+    $container_id = trim($stdout);
+    if ($exit_code !== 0 || !preg_match('/^[a-f0-9]+$/i', $container_id)) {
+        throw new RuntimeException("Failed to start PGAdapter container: {$stderr}");
+    }
 
-    // Get the mapped host port of port '5432' in the container and use that port number to connect
-    // to PGAdapter using the PHP PDO driver.
-    $port = $container->getMappedPort(5432);
+    try {
+        // Get the mapped host port of port '5432' in the container and use that port number to connect
+        // to PGAdapter using the PHP PDO driver.
+        [$port_exit_code, $port_stdout, $port_stderr] = run_docker_command(['port', $container_id, '5432/tcp']);
+        if ($port_exit_code !== 0 || !preg_match('/:([1-9]\d*)\s*$/m', $port_stdout, $matches)) {
+            throw new RuntimeException(
+                "Failed to determine mapped port for PGAdapter container: {$port_stderr}{$port_stdout}"
+            );
+        }
+        $port = $matches[1];
 
-    return [$container, $port];
+        // Wait until PGAdapter logs that it has started listening.
+        $deadline = microtime(true) + 60.0;
+        $logs = '';
+        while (microtime(true) < $deadline) {
+            [, $logs_stdout, $logs_stderr] = run_docker_command(['logs', $container_id]);
+            $logs = $logs_stdout . $logs_stderr;
+            if (str_contains($logs, 'Server started on port')) {
+                return [$container_id, $port];
+            }
+            [$inspect_exit_code, $running_state] = run_docker_command([
+                'inspect', '-f', '{{.State.Running}}', $container_id,
+            ]);
+            if ($inspect_exit_code !== 0 || trim($running_state) !== 'true') {
+                throw new RuntimeException("PGAdapter container exited before becoming ready:\n{$logs}");
+            }
+            usleep(250_000);
+        }
+        throw new RuntimeException("Timed out waiting for PGAdapter container to start:\n{$logs}");
+    } catch (Throwable $exception) {
+        stop_pg_adapter($container_id);
+        throw $exception;
+    }
+}
+
+function stop_pg_adapter(string $container_id): void
+{
+    try {
+        run_docker_command(['stop', $container_id]);
+    } catch (Throwable) {
+        // Best-effort cleanup; suppress secondary exceptions to preserve any primary error.
+    }
+}
+
+function run_docker_command(array $arguments): array
+{
+    $stderr_stream = tmpfile();
+    if ($stderr_stream === false) {
+        throw new RuntimeException('Failed to create temporary stream for docker stderr.');
+    }
+    try {
+        $process = proc_open(
+            array_merge(['docker'], $arguments),
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => $stderr_stream],
+            $pipes
+        );
+        if (!is_resource($process)) {
+            throw new RuntimeException('Failed to execute docker command.');
+        }
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        $exit_code = proc_close($process);
+        rewind($stderr_stream);
+        $stderr = stream_get_contents($stderr_stream);
+        return [$exit_code, $stdout === false ? '' : $stdout, $stderr === false ? '' : $stderr];
+    } finally {
+        fclose($stderr_stream);
+    }
 }
