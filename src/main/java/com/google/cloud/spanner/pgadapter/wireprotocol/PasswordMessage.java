@@ -17,17 +17,13 @@ package com.google.cloud.spanner.pgadapter.wireprotocol;
 import static com.google.cloud.spanner.pgadapter.wireprotocol.StartupMessage.DATABASE_KEY;
 import static com.google.cloud.spanner.pgadapter.wireprotocol.StartupMessage.createConnectionAndSendStartupMessage;
 
-import com.google.api.client.json.GenericJson;
-import com.google.api.client.json.JsonFactory;
-import com.google.api.client.json.JsonObjectParser;
-import com.google.api.client.json.gson.GsonFactory;
-import com.google.api.client.util.PemReader;
-import com.google.api.client.util.PemReader.Section;
+import com.google.api.client.http.HttpTransport;
+import com.google.api.client.http.LowLevelHttpRequest;
 import com.google.api.client.util.Strings;
 import com.google.api.core.InternalApi;
 import com.google.auth.Credentials;
+import com.google.auth.http.HttpTransportFactory;
 import com.google.auth.oauth2.AccessToken;
-import com.google.auth.oauth2.GoogleCredentials;
 import com.google.auth.oauth2.OAuth2Credentials;
 import com.google.auth.oauth2.ServiceAccountCredentials;
 import com.google.cloud.spanner.pgadapter.ConnectionHandler;
@@ -37,27 +33,49 @@ import com.google.cloud.spanner.pgadapter.error.SQLState;
 import com.google.cloud.spanner.pgadapter.error.Severity;
 import com.google.cloud.spanner.pgadapter.wireoutput.ErrorResponse;
 import com.google.cloud.spanner.pgadapter.wireoutput.TerminateResponse;
+import com.google.common.annotations.VisibleForTesting;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.text.MessageFormat;
 import java.util.Map;
-import java.util.Objects;
 
 /**
  * PGAdapter will convert a password message into gRPC authentication in the following ways:
  *
  * <ol>
  *   <li>If the username is 'oauth2' the password will be interpreted as an OAuth2 token.
- *   <li>If the username is an email address and the password contains private key section,
+ *   <li>If the password is a JSON object, PGAdapter will try to construct service account
+ *       credentials from it. The username will be ignored.
+ *   <li>If the username is an email address and the password contains a private key section,
  *       PGAdapter will construct a service account from the email address and private key.
- *   <li>Otherwise, PGAdapter will try to construct a Google credentials instance from the string in
- *       the password message. The username will be ignored.
  * </ol>
  */
 @InternalApi
 public class PasswordMessage extends ControlMessage {
+
+  /**
+   * {@link HttpTransportFactory} that rejects all outbound HTTP requests. Client-supplied service
+   * account credentials sign JWTs locally and never need to call an external token endpoint.
+   */
+  private static final class DenyAllHttpTransportFactory implements HttpTransportFactory {
+    static final DenyAllHttpTransportFactory INSTANCE = new DenyAllHttpTransportFactory();
+    private static final HttpTransport TRANSPORT = new DenyAllHttpTransport();
+
+    private DenyAllHttpTransportFactory() {}
+
+    @Override
+    public HttpTransport create() {
+      return TRANSPORT;
+    }
+  }
+
+  private static final class DenyAllHttpTransport extends HttpTransport {
+    @Override
+    protected LowLevelHttpRequest buildRequest(String method, String url) throws IOException {
+      throw new IOException("Outbound HTTP requests are disabled for client-supplied credentials.");
+    }
+  }
 
   static final int MAX_PASSWORD_LENGTH = 1024 * 1024;
   private static final int MIN_PASSWORD_LENGTH = 5;
@@ -99,7 +117,7 @@ public class PasswordMessage extends ControlMessage {
                   .setHints(
                       "PGAdapter expects credentials to be one of the following:\n"
                           + "1. Username contains the fixed string 'oauth2' and the password field contains a valid OAuth2 token.\n"
-                          + "2. Username contains any string and the password field contains the JSON payload of a service account or user account credentials file. Note: Only user accounts and service accounts are supported.\n"
+                          + "2. Username contains any string and the password field contains the JSON payload of a service account credentials file. Note: Only service account JSON files are supported; use an OAuth2 access token with username 'oauth2' for user accounts.\n"
                           + "3. Username contains the email address of a service account and the password contains the corresponding private key for the service account.")
                   .setSQLState(SQLState.InvalidPassword)
                   .setSeverity(Severity.ERROR)
@@ -117,67 +135,63 @@ public class PasswordMessage extends ControlMessage {
     return this.connection.getServer().getOptions().shouldAuthenticate();
   }
 
-  private Credentials checkCredentials(String username, String password) {
-    if (Strings.isNullOrEmpty(password)) {
+  @VisibleForTesting
+  static Credentials checkCredentials(String username, String password) {
+    if (Strings.isNullOrEmpty(password) || password.indexOf('\0') >= 0) {
       return null;
     }
 
-    // Verify that the password is either a JSON credentials file or a private key.
-    // A private key is only allowed in combination with a username that is the email address of a
-    // service account.
-    if (!Strings.isNullOrEmpty(username) && username.indexOf('@') > -1) {
-      // The username is potentially an email address. That means that the password could be a
-      // private key. Try to parse it as such.
-      try {
-        String privateKeyText = password.replace("\\n", "\n");
-        Section privateKeySection =
-            PemReader.readFirstSectionAndClose(new StringReader(privateKeyText), "PRIVATE KEY");
-        if (privateKeySection != null) {
-          // Successfully identified as a private key. Manually create a ServiceAccountCredentials
-          // instance and try to use this when connecting to Spanner.
-          return ServiceAccountCredentials.fromPkcs8(
-              /* clientId= */ null,
-              username,
-              privateKeyText,
-              /* privateKeyId= */ null,
-              /* scopes= */ null);
-        }
-      } catch (IOException ioException) {
-        // Ignore and try to parse it as a credentials file.
-      }
-    }
-
     if (!Strings.isNullOrEmpty(username) && username.equalsIgnoreCase("oauth2")) {
-      // Interpret the password as an OAuth2 token.
+      if (password.trim().isEmpty()) {
+        return null;
+      }
       return OAuth2Credentials.create(new AccessToken(password, null));
     }
 
-    // Try to parse the password field as a JSON string that contains a credentials object.
-    try {
-      // Only try to parse credentials that we know and trust.
-      if (isValidCredentialsType(password)) {
-        return GoogleCredentials.fromStream(
-            new ByteArrayInputStream(password.getBytes(StandardCharsets.UTF_8)));
-      }
-    } catch (IOException ioException) {
-      // Ignore and fallthrough.
+    if (password.trim().startsWith("{")) {
+      return tryParseServiceAccountJsonCredentials(password);
+    }
+
+    // A raw private key is only allowed when the username is a service account email address.
+    if (!Strings.isNullOrEmpty(username) && username.indexOf('@') > -1) {
+      return tryParsePrivateKeyCredentials(username, password);
     }
 
     return null;
   }
 
-  static boolean isValidCredentialsType(String credentials) throws IOException {
-    JsonFactory jsonFactory = GsonFactory.getDefaultInstance();
-    JsonObjectParser parser = new JsonObjectParser(jsonFactory);
-    GenericJson fileContents =
-        parser.parseAndClose(new StringReader(credentials), GenericJson.class);
-
-    String fileType = (String) fileContents.get("type");
-    if (fileType == null) {
-      throw new IOException("Error reading credentials from password, 'type' field not specified.");
+  private static Credentials tryParseServiceAccountJsonCredentials(String password) {
+    // Only service account JSON files are supported here because they sign JWTs locally and never
+    // make outbound HTTP requests.
+    try {
+      ServiceAccountCredentials credentials =
+          ServiceAccountCredentials.fromStream(
+              new ByteArrayInputStream(password.getBytes(StandardCharsets.UTF_8)),
+              DenyAllHttpTransportFactory.INSTANCE);
+      return credentials.toBuilder()
+          .setTokenServerUri(null)
+          .setServiceAccountUser(null)
+          .setUseJwtAccessWithScope(true)
+          .setDefaultRetriesEnabled(false)
+          .build();
+    } catch (IOException | RuntimeException exception) {
+      return null;
     }
-    return Objects.equals("authorized_user", fileType)
-        || Objects.equals("service_account", fileType);
+  }
+
+  private static Credentials tryParsePrivateKeyCredentials(String username, String password) {
+    try {
+      String privateKeyText = password.replace("\\n", "\n");
+      return ServiceAccountCredentials.newBuilder()
+          .setClientEmail(username)
+          .setPrivateKeyString(privateKeyText)
+          .setHttpTransportFactory(DenyAllHttpTransportFactory.INSTANCE)
+          .setUseJwtAccessWithScope(true)
+          .setDefaultRetriesEnabled(false)
+          .build();
+    } catch (IOException | RuntimeException exception) {
+      return null;
+    }
   }
 
   @Override
