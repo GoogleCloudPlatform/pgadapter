@@ -25,18 +25,18 @@ class OrderLineRowProducer extends AbstractOrderedIdRowProducer {
   private static final String TABLE = "order_line";
   private static final String COLUMNS =
       """
-    o_id,
-    c_id,
-    d_id,
-    w_id,
-    ol_number,
-    ol_i_id,
-    ol_supply_w_id,
-    ol_delivery_d,
-    ol_quantity,
-    ol_amount,
-    ol_dist_info
-    """;
+      o_id,
+      c_id,
+      d_id,
+      w_id,
+      ol_number,
+      ol_i_id,
+      ol_supply_w_id,
+      ol_delivery_d,
+      ol_quantity,
+      ol_amount,
+      ol_dist_info
+      """;
 
   private final int itemCount;
 

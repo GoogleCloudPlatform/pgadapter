@@ -49,7 +49,12 @@ public class StringParser extends Parser<String> {
 
   /** Converts the binary data to an UTF8 string. */
   public static String toString(@Nonnull byte[] data) {
-    return new String(data, UTF8);
+    return toString(data, 0, data.length);
+  }
+
+  /** Converts the binary data slice to an UTF8 string. */
+  static String toString(@Nonnull byte[] data, int offset, int length) {
+    return new String(data, offset, length, UTF8);
   }
 
   @Override

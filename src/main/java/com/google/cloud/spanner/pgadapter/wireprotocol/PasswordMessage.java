@@ -31,6 +31,7 @@ import com.google.auth.oauth2.GoogleCredentials;
 import com.google.auth.oauth2.OAuth2Credentials;
 import com.google.auth.oauth2.ServiceAccountCredentials;
 import com.google.cloud.spanner.pgadapter.ConnectionHandler;
+import com.google.cloud.spanner.pgadapter.ConnectionHandler.ConnectionStatus;
 import com.google.cloud.spanner.pgadapter.error.PGException;
 import com.google.cloud.spanner.pgadapter.error.SQLState;
 import com.google.cloud.spanner.pgadapter.error.Severity;
@@ -70,8 +71,7 @@ public class PasswordMessage extends ControlMessage {
 
   public PasswordMessage(ConnectionHandler connection, Map<String, String> parameters)
       throws Exception {
-    super(connection);
-    checkLengthRange(this.length, "password message", MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH);
+    super(connection, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH, "Password");
     this.parameters = parameters;
     this.username = parameters.get(USER_KEY);
     this.password = this.readAll();
@@ -87,6 +87,7 @@ public class PasswordMessage extends ControlMessage {
                   .build())
           .send(false);
       new TerminateResponse(this.outputStream).send();
+      this.connection.setStatus(ConnectionStatus.TERMINATED);
       return;
     }
 
@@ -105,6 +106,7 @@ public class PasswordMessage extends ControlMessage {
                   .build())
           .send(false);
       new TerminateResponse(this.outputStream).send();
+      this.connection.setStatus(ConnectionStatus.TERMINATED);
     } else {
       createConnectionAndSendStartupMessage(
           this.connection, this.parameters.get(DATABASE_KEY), this.parameters, credentials);
@@ -176,6 +178,11 @@ public class PasswordMessage extends ControlMessage {
     }
     return Objects.equals("authorized_user", fileType)
         || Objects.equals("service_account", fileType);
+  }
+
+  @Override
+  protected int getMaxMessageLength() {
+    return MAX_PASSWORD_LENGTH;
   }
 
   @Override

@@ -15,6 +15,7 @@
 package com.google.cloud.spanner.pgadapter;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeFalse;
 
@@ -26,7 +27,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.junit.Rule;
 import org.junit.Test;
@@ -54,13 +58,51 @@ public class StartupScriptsJvmOptionsTest {
 
   /**
    * Creates an executable stub {@code java} script that records every received CLI argument (one
-   * per line) to {@code capturedArgsFile} and exits cleanly.
+   * per line) to {@code capturedArgsFile}, optionally records {@code JDK_JAVA_OPTIONS} to {@code
+   * capturedJdkOptionsFile}, and exits cleanly.
    */
-  private Path createRecordingJavaStub(Path binDir, Path capturedArgsFile) throws IOException {
+  private Path createRecordingJavaStub(
+      Path binDir, Path capturedArgsFile, Path capturedJdkOptionsFile) throws IOException {
     Files.createDirectories(binDir);
     Path javaStub = binDir.resolve("java");
+    StringBuilder script = new StringBuilder();
+    script.append("#!/bin/sh\n");
+    script.append(": > \"").append(capturedArgsFile.toAbsolutePath()).append("\"\n");
+    script.append("for arg in \"$@\"; do\n");
+    script
+        .append("  printf '%s\\n' \"$arg\" >> \"")
+        .append(capturedArgsFile.toAbsolutePath())
+        .append("\"\n");
+    script.append("done\n");
+    if (capturedJdkOptionsFile != null) {
+      script
+          .append("printf '%s' \"${JDK_JAVA_OPTIONS:-}\" > \"")
+          .append(capturedJdkOptionsFile.toAbsolutePath())
+          .append("\"\n");
+    }
+    Files.write(javaStub, script.toString().getBytes(StandardCharsets.UTF_8));
+    assertTrue("Failed to mark stub java executable", javaStub.toFile().setExecutable(true));
+    return javaStub;
+  }
+
+  private Path createRecordingJavaStub(Path binDir, Path capturedArgsFile) throws IOException {
+    return createRecordingJavaStub(binDir, capturedArgsFile, null);
+  }
+
+  /**
+   * Creates an executable stub {@code emulator_main} script that records its PID and every received
+   * CLI argument before running {@code behaviorScript}.
+   */
+  private Path createEmulatorStub(
+      Path binDir, String name, Path capturedArgsFile, Path pidFile, String behaviorScript)
+      throws IOException {
+    Files.createDirectories(binDir);
+    Path stub = binDir.resolve(name);
     String script =
         "#!/bin/sh\n"
+            + "printf '%s\\n' \"$$\" > \""
+            + pidFile.toAbsolutePath()
+            + "\"\n"
             + ": > \""
             + capturedArgsFile.toAbsolutePath()
             + "\"\n"
@@ -68,10 +110,50 @@ public class StartupScriptsJvmOptionsTest {
             + "  printf '%s\\n' \"$arg\" >> \""
             + capturedArgsFile.toAbsolutePath()
             + "\"\n"
-            + "done\n";
-    Files.write(javaStub, script.getBytes(StandardCharsets.UTF_8));
-    assertTrue("Failed to mark stub java executable", javaStub.toFile().setExecutable(true));
-    return javaStub;
+            + "done\n"
+            + behaviorScript
+            + "\n";
+    Files.write(stub, script.getBytes(StandardCharsets.UTF_8));
+    assertTrue("Failed to mark stub emulator executable", stub.toFile().setExecutable(true));
+    return stub;
+  }
+
+  /** Forcibly terminates any background stub process whose PID was written to {@code pidFile}. */
+  private void killRecordedPid(Path pidFile) {
+    if (pidFile == null || !Files.exists(pidFile)) {
+      return;
+    }
+    try {
+      String raw = new String(Files.readAllBytes(pidFile), StandardCharsets.UTF_8).trim();
+      if (!raw.matches("^[0-9]+$")) {
+        return;
+      }
+      Process kill =
+          new ProcessBuilder("/bin/sh", "-c", "kill -9 " + raw + " 2>/dev/null || true").start();
+      kill.waitFor(5, TimeUnit.SECONDS);
+    } catch (IOException | InterruptedException ignored) {
+      // Best-effort cleanup of the background emulator stub; failures must not mask test results.
+    }
+  }
+
+  /**
+   * Copies {@code build/emulator/startup.sh} to a temp file with the hard-coded {@code
+   * /emulator/emulator_main} path replaced by {@code emulatorStub} for hermetic host testing.
+   */
+  private Path copyEmulatorStartupScriptWithBinary(Path emulatorStub, String fileName)
+      throws IOException {
+    String original =
+        new String(
+            Files.readAllBytes(Paths.get("build", "emulator", "startup.sh")),
+            StandardCharsets.UTF_8);
+    String rewritten =
+        original.replace("/emulator/emulator_main", emulatorStub.toAbsolutePath().toString());
+    assertFalse(
+        "build/emulator/startup.sh must invoke /emulator/emulator_main",
+        original.equals(rewritten));
+    Path copy = tempFolder.newFile(fileName).toPath();
+    Files.write(copy, rewritten.getBytes(StandardCharsets.UTF_8));
+    return copy;
   }
 
   /**
@@ -81,9 +163,37 @@ public class StartupScriptsJvmOptionsTest {
   private List<String> runLauncherWithJavaStub(
       Path stubBinDir, Path capturedArgsFile, String... cmd)
       throws IOException, InterruptedException {
+    return runLauncherWithJavaStub(
+        stubBinDir, capturedArgsFile, Collections.<String, String>emptyMap(), null, cmd);
+  }
+
+  /**
+   * Runs a launcher command with {@code stubBinDir} prepended to {@code PATH}, applies {@code
+   * extraEnv} (removing keys mapped to {@code null}), redirects stdout/stderr to {@code outputFile}
+   * when provided so background children cannot block EOF on a pipe, and returns the exact argument
+   * list received by the stub {@code java} binary.
+   */
+  private List<String> runLauncherWithJavaStub(
+      Path stubBinDir,
+      Path capturedArgsFile,
+      Map<String, String> extraEnv,
+      Path outputFile,
+      String... cmd)
+      throws IOException, InterruptedException {
     ProcessBuilder pb = new ProcessBuilder(cmd);
     String currentPath = pb.environment().getOrDefault("PATH", "/usr/bin:/bin");
     pb.environment().put("PATH", stubBinDir.toAbsolutePath() + File.pathSeparator + currentPath);
+    for (Map.Entry<String, String> entry : extraEnv.entrySet()) {
+      if (entry.getValue() == null) {
+        pb.environment().remove(entry.getKey());
+      } else {
+        pb.environment().put(entry.getKey(), entry.getValue());
+      }
+    }
+    if (outputFile != null) {
+      pb.redirectOutput(outputFile.toFile());
+      pb.redirectErrorStream(true);
+    }
     Process process = pb.start();
     try {
       assertTrue(
@@ -104,14 +214,19 @@ public class StartupScriptsJvmOptionsTest {
 
     Path binDir = tempFolder.newFolder("bin").toPath();
     Path captured = tempFolder.newFile("startup_args.txt").toPath();
-    createRecordingJavaStub(binDir, captured);
+    Path capturedJdkOptions = tempFolder.newFile("startup_jdk_opts.txt").toPath();
+    Path outputFile = tempFolder.newFile("startup_out.txt").toPath();
+    createRecordingJavaStub(binDir, captured, capturedJdkOptions);
 
+    Map<String, String> env = Collections.singletonMap("JDK_JAVA_OPTIONS", "-Xmx384m -Xms384m");
     // Cloud Run and GKE sidecar manifests pass combined "-dir /sockets" strings as single argv
     // elements and rely on startup.sh word-splitting them before exec.
     List<String> args =
         runLauncherWithJavaStub(
             binDir,
             captured,
+            env,
+            outputFile,
             "/bin/bash",
             Paths.get("build", "startup.sh").toAbsolutePath().toString(),
             "-Djavax.net.ssl.keyStore=/etc/ssl/keystore.jks",
@@ -129,40 +244,205 @@ public class StartupScriptsJvmOptionsTest {
             "/sockets",
             "-x"),
         args);
+    assertEquals(
+        "-Xmx384m -Xms384m",
+        new String(Files.readAllBytes(capturedJdkOptions), StandardCharsets.UTF_8));
   }
 
   @Test
   public void testEmulatorStartupScriptPassesUseAvx2AndPreservesWordSplitting() throws Exception {
     assumeFalse(
         "Requires POSIX shell", System.getProperty("os.name", "").toLowerCase().contains("win"));
-    // Avoid starting a real emulator daemon if this test ever runs inside the emulator container.
-    assumeFalse(
-        "Skipped when /emulator/gateway_main is present on host",
-        Files.exists(Paths.get("/emulator/gateway_main")));
 
     Path binDir = tempFolder.newFolder("emulator_bin").toPath();
-    Path captured = tempFolder.newFile("emulator_args.txt").toPath();
-    createRecordingJavaStub(binDir, captured);
-
-    List<String> args =
-        runLauncherWithJavaStub(
+    Path capturedJavaArgs = tempFolder.newFile("emulator_java_args.txt").toPath();
+    Path capturedEmulatorArgs = tempFolder.newFile("emulator_args.txt").toPath();
+    Path emulatorPidFile = tempFolder.newFile("emulator_pid.txt").toPath();
+    Path outputFile = tempFolder.newFile("emulator_out.txt").toPath();
+    createRecordingJavaStub(binDir, capturedJavaArgs);
+    Path emulatorStub =
+        createEmulatorStub(
             binDir,
-            captured,
-            "/bin/bash",
-            Paths.get("build", "emulator", "startup.sh").toAbsolutePath().toString(),
-            "-Dcustom.property=enabled",
-            "-d test-db");
+            "emulator_main_stub",
+            capturedEmulatorArgs,
+            emulatorPidFile,
+            "printf '%s\\n' 'Cloud Spanner Emulator running.' >&2\nexec sleep 5");
 
-    int ignoreIdx = args.indexOf(IGNORE_UNRECOGNIZED_FLAG);
-    int avxIdx = args.indexOf(USE_AVX2_FLAG);
-    int sysPropIdx = args.indexOf("-Dcustom.property=enabled");
-    int jarIdx = args.indexOf("-jar");
-    assertEquals("IgnoreUnrecognizedVMOptions must be first JVM flag", 0, ignoreIdx);
-    assertEquals("UseAVX=2 must immediately follow IgnoreUnrecognizedVMOptions", 1, avxIdx);
-    assertTrue("System property must precede -jar", sysPropIdx > avxIdx && sysPropIdx < jarIdx);
-    assertEquals("pgadapter.jar", args.get(jarIdx + 1));
-    assertEquals("-d", args.get(args.size() - 2));
-    assertEquals("test-db", args.get(args.size() - 1));
+    Path startupCopy =
+        copyEmulatorStartupScriptWithBinary(emulatorStub, "emulator_startup_copy.sh");
+    Map<String, String> env = new HashMap<String, String>();
+    env.put("MAX_DATABASES_PER_INSTANCE", null);
+
+    try {
+      List<String> args =
+          runLauncherWithJavaStub(
+              binDir,
+              capturedJavaArgs,
+              env,
+              outputFile,
+              "/bin/bash",
+              startupCopy.toAbsolutePath().toString(),
+              "-Dcustom.property=enabled",
+              "-d test-db");
+
+      int ignoreIdx = args.indexOf(IGNORE_UNRECOGNIZED_FLAG);
+      int avxIdx = args.indexOf(USE_AVX2_FLAG);
+      int sysPropIdx = args.indexOf("-Dcustom.property=enabled");
+      int jarIdx = args.indexOf("-jar");
+      assertEquals("IgnoreUnrecognizedVMOptions must be first JVM flag", 0, ignoreIdx);
+      assertEquals("UseAVX=2 must immediately follow IgnoreUnrecognizedVMOptions", 1, avxIdx);
+      assertTrue("System property must precede -jar", sysPropIdx > avxIdx && sysPropIdx < jarIdx);
+      assertEquals("pgadapter.jar", args.get(jarIdx + 1));
+      assertEquals("-d", args.get(args.size() - 2));
+      assertEquals("test-db", args.get(args.size() - 1));
+
+      List<String> emulatorArgs = Files.readAllLines(capturedEmulatorArgs, StandardCharsets.UTF_8);
+      assertEquals(Collections.singletonList("--host_port=0.0.0.0:9010"), emulatorArgs);
+
+      String output = new String(Files.readAllBytes(outputFile), StandardCharsets.UTF_8);
+      assertTrue(
+          "Expected ready confirmation in output: " + output,
+          output.contains("The Spanner emulator is running"));
+      assertFalse(
+          "Unexpected timeout message in output: " + output,
+          output.contains("did not start within"));
+    } finally {
+      killRecordedPid(emulatorPidFile);
+    }
+  }
+
+  @Test
+  public void testDockerfilesUseNobleAndExcludeGatewayMain() throws IOException {
+    List<String> mossLines =
+        Files.readAllLines(Paths.get("build", "Dockerfile_moss"), StandardCharsets.UTF_8);
+    assertTrue(
+        "build/Dockerfile_moss must declare #eclipse-temurin:25-jre-noble",
+        mossLines.contains("#eclipse-temurin:25-jre-noble"));
+    assertFalse(
+        "build/Dockerfile_moss must not retain #eclipse-temurin:25-jre",
+        mossLines.contains("#eclipse-temurin:25-jre"));
+    String mossContent =
+        new String(
+            Files.readAllBytes(Paths.get("build", "Dockerfile_moss")), StandardCharsets.UTF_8);
+    assertTrue(
+        "build/Dockerfile_moss must pin eclipse-temurin digest from docker-3p-trusted",
+        mossContent.contains(
+            "FROM us-docker.pkg.dev/artifact-foundry-prod/docker-3p-trusted/eclipse-temurin@sha256:"));
+
+    List<String> dockerLines =
+        Files.readAllLines(Paths.get("build", "Dockerfile"), StandardCharsets.UTF_8);
+    assertTrue(
+        "build/Dockerfile must use FROM eclipse-temurin:25-jre-noble",
+        dockerLines.contains("FROM eclipse-temurin:25-jre-noble"));
+
+    String emulatorDockerfile =
+        new String(
+            Files.readAllBytes(Paths.get("build", "emulator", "Dockerfile")),
+            StandardCharsets.UTF_8);
+    assertTrue(
+        "build/emulator/Dockerfile must copy emulator_main",
+        emulatorDockerfile.contains("COPY --from=emulator /emulator_main /emulator/emulator_main"));
+    assertTrue(
+        "build/emulator/Dockerfile must copy licenses.txt.gz",
+        emulatorDockerfile.contains(
+            "COPY --from=emulator /licenses.txt.gz /emulator/licenses.txt.gz"));
+    assertTrue(
+        "build/emulator/Dockerfile must chmod emulator_main",
+        emulatorDockerfile.contains("RUN chmod u+x /emulator/emulator_main"));
+    assertFalse(
+        "build/emulator/Dockerfile must exclude gateway_main",
+        emulatorDockerfile.contains("gateway_main"));
+    List<String> emulatorLines =
+        Files.readAllLines(Paths.get("build", "emulator", "Dockerfile"), StandardCharsets.UTF_8);
+    assertTrue(
+        "build/emulator/Dockerfile must expose 5432 and 9010 only",
+        emulatorLines.contains("EXPOSE 5432 9010"));
+    assertFalse(
+        "build/emulator/Dockerfile must not expose REST port 9020",
+        emulatorDockerfile.contains("9020"));
+  }
+
+  @Test
+  public void testEmulatorStartupScriptMaxDatabasesEnvStates() throws Exception {
+    assumeFalse(
+        "Requires POSIX shell", System.getProperty("os.name", "").toLowerCase().contains("win"));
+
+    String validatingBehavior =
+        "for arg in \"$@\"; do\n"
+            + "  case \"$arg\" in\n"
+            + "    --override_max_databases_per_instance=*)\n"
+            + "      val=\"${arg#--override_max_databases_per_instance=}\"\n"
+            + "      case \"$val\" in\n"
+            + "        ''|*[!0-9]*)\n"
+            + "          printf \"ERROR: Illegal value '%s'\\n\" \"$val\" >&2\n"
+            + "          exit 1\n"
+            + "          ;;\n"
+            + "      esac\n"
+            + "      ;;\n"
+            + "  esac\n"
+            + "done\n"
+            + "printf '%s\\n' 'Cloud Spanner Emulator running.' >&2\n"
+            + "exec sleep 5";
+
+    String[] envValues = new String[] {null, "", "200", "abc"};
+    for (int i = 0; i < envValues.length; i++) {
+      String maxDbVal = envValues[i];
+      Path binDir = tempFolder.newFolder("maxdb_bin_" + i).toPath();
+      Path capturedJavaArgs = tempFolder.newFile("maxdb_java_" + i + ".txt").toPath();
+      Path capturedEmulatorArgs = tempFolder.newFile("maxdb_emu_" + i + ".txt").toPath();
+      Path pidFile = tempFolder.newFile("maxdb_pid_" + i + ".txt").toPath();
+      Path outputFile = tempFolder.newFile("maxdb_out_" + i + ".txt").toPath();
+      createRecordingJavaStub(binDir, capturedJavaArgs);
+      Path emulatorStub =
+          createEmulatorStub(
+              binDir, "emulator_main_stub", capturedEmulatorArgs, pidFile, validatingBehavior);
+
+      Path startupCopy =
+          copyEmulatorStartupScriptWithBinary(emulatorStub, "emulator_startup_maxdb_" + i + ".sh");
+      Map<String, String> env = new HashMap<String, String>();
+      env.put("MAX_DATABASES_PER_INSTANCE", maxDbVal);
+
+      try {
+        List<String> javaArgs =
+            runLauncherWithJavaStub(
+                binDir,
+                capturedJavaArgs,
+                env,
+                outputFile,
+                "/bin/bash",
+                startupCopy.toAbsolutePath().toString());
+        assertTrue(
+            "PGAdapter must still start for MAX_DATABASES_PER_INSTANCE=" + maxDbVal,
+            javaArgs.contains("pgadapter.jar"));
+
+        List<String> emulatorArgs =
+            Files.readAllLines(capturedEmulatorArgs, StandardCharsets.UTF_8);
+        String output = new String(Files.readAllBytes(outputFile), StandardCharsets.UTF_8);
+        if (maxDbVal == null || maxDbVal.isEmpty()) {
+          assertEquals(Collections.singletonList("--host_port=0.0.0.0:9010"), emulatorArgs);
+          assertTrue(output.contains("The Spanner emulator is running"));
+        } else if ("200".equals(maxDbVal)) {
+          assertEquals(
+              Arrays.asList(
+                  "--host_port=0.0.0.0:9010", "--override_max_databases_per_instance=200"),
+              emulatorArgs);
+          assertTrue(output.contains("The Spanner emulator is running"));
+        } else {
+          assertEquals(
+              Arrays.asList(
+                  "--host_port=0.0.0.0:9010", "--override_max_databases_per_instance=abc"),
+              emulatorArgs);
+          assertTrue(
+              "Expected early-stop message in output: " + output,
+              output.contains("The Spanner emulator stopped before it had started."));
+          assertTrue(
+              "Expected fallback start message in output: " + output,
+              output.contains("Starting PGAdapter without a running Spanner emulator."));
+        }
+      } finally {
+        killRecordedPid(pidFile);
+      }
+    }
   }
 
   @Test

@@ -15,6 +15,10 @@
 package com.google.cloud.spanner.pgadapter.statements;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import com.google.cloud.spanner.Dialect;
 import com.google.cloud.spanner.Statement;
@@ -22,11 +26,15 @@ import com.google.cloud.spanner.connection.AbstractStatementParser;
 import com.google.cloud.spanner.connection.Connection;
 import com.google.cloud.spanner.pgadapter.ConnectionHandler;
 import com.google.cloud.spanner.pgadapter.ProxyServer;
+import com.google.cloud.spanner.pgadapter.commands.Command;
+import com.google.cloud.spanner.pgadapter.commands.DynamicCommand;
 import com.google.cloud.spanner.pgadapter.metadata.CommandMetadataParser;
+import com.google.cloud.spanner.pgadapter.metadata.DynamicCommandMetadata;
 import com.google.cloud.spanner.pgadapter.metadata.OptionsMetadata;
 import com.google.cloud.spanner.pgadapter.statements.local.ListDatabasesStatement;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.Tracer;
+import java.util.List;
 import java.util.UUID;
 import org.json.simple.JSONObject;
 import org.json.simple.parser.JSONParser;
@@ -784,5 +792,265 @@ public class PSQLTest {
     String expectedResult = "TABLE: USERS, EXPRESSION: *";
 
     assertEquals(expectedResult, translate(sql));
+  }
+
+  private static String repeat(String value, int count) {
+    StringBuilder sb = new StringBuilder(value.length() * count);
+    for (int i = 0; i < count; i++) {
+      sb.append(value);
+    }
+    return sb.toString();
+  }
+
+  @Test
+  public void testListCommandMatchesPg15To17Variants() {
+    String pg17List =
+        "SELECT\n"
+            + "  d.datname as \"Name\",\n"
+            + "  pg_catalog.pg_get_userbyid(d.datdba) as \"Owner\",\n"
+            + "  pg_catalog.pg_encoding_to_char(d.encoding) as \"Encoding\",\n"
+            + "  CASE d.datlocprovider WHEN 'c' THEN 'libc' WHEN 'i' THEN 'icu' END AS \"Locale"
+            + " Provider\",\n"
+            + "  d.datcollate as \"Collate\",\n"
+            + "  d.datctype as \"Ctype\",\n"
+            + "  d.daticulocale as \"ICU Locale\",\n"
+            + "  d.daticurules as \"ICU Rules\",\n"
+            + "  CASE WHEN pg_catalog.array_length(d.datacl, 1) = 0 THEN '(none)' ELSE"
+            + " pg_catalog.array_to_string(d.datacl, E'\\n') END AS \"Access privileges\"\n"
+            + "FROM pg_catalog.pg_database d\n"
+            + "ORDER BY 1;";
+    assertEquals(ListDatabasesStatement.LIST_DATABASES_SQL, translate(pg17List));
+
+    String pg17ListWithFilter =
+        "SELECT d.datname as \"Name\",\n"
+            + "       pg_catalog.pg_get_userbyid(d.datdba) as \"Owner\",\n"
+            + "       pg_catalog.pg_encoding_to_char(d.encoding) as \"Encoding\",\n"
+            + "       pg_catalog.array_to_string(d.datacl, '\\n') AS \"Access privileges\"\n"
+            + "FROM pg_database d\n"
+            + "WHERE d.datname OPERATOR(pg_catalog.~) '^(mydb)$' COLLATE pg_catalog.default\n"
+            + "ORDER BY 1;";
+    assertEquals(ListDatabasesStatement.LIST_DATABASES_SQL, translate(pg17ListWithFilter));
+  }
+
+  @Test
+  public void testDescribeTableModernVariantsTranslate() {
+    // PG 12+ \d <table> (3) with pg_collation + pg_type
+    String sqlPart3Pg12 =
+        "SELECT a.attname,\n"
+            + "  pg_catalog.format_type(a.atttypid, a.atttypmod),\n"
+            + "  (SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid, true)\n"
+            + "   FROM pg_catalog.pg_attrdef d\n"
+            + "   WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum AND a.atthasdef),\n"
+            + "  a.attnotnull,\n"
+            + "  (SELECT c.collname FROM pg_catalog.pg_collation c, pg_catalog.pg_type t\n"
+            + "   WHERE c.oid = a.attcollation AND t.oid = a.atttypid AND a.attcollation <>"
+            + " t.typcollation) AS attcollation,\n"
+            + "  a.attidentity,\n"
+            + "  a.attgenerated\n"
+            + "FROM pg_catalog.pg_attribute a\n"
+            + "WHERE a.attrelid = 'users' AND a.attnum > 0 AND NOT a.attisdropped\n"
+            + "ORDER BY a.attnum;";
+    assertEquals(
+        "SELECT t.column_name as attname, t.data_type as format_type, '' as substring,"
+            + " t.is_nullable = 'NO' as attnotnull, null::INTEGER as attcollation,"
+            + " null::INTEGER as indexdef, null::INTEGER as attfdwoptions FROM"
+            + " information_schema.columns AS t WHERE t.table_schema='public' AND"
+            + " t.table_name = 'users';",
+        translate(sqlPart3Pg12));
+
+    // PG 11 \d <table> (3) with substring(... for 128) and pg_collation + pg_type
+    String sqlPart3Pg11 =
+        "SELECT a.attname,\n"
+            + "  pg_catalog.format_type(a.atttypid, a.atttypmod),\n"
+            + "  (SELECT substring(pg_catalog.pg_get_expr(d.adbin, d.adrelid) for 128)\n"
+            + "   FROM pg_catalog.pg_attrdef d\n"
+            + "   WHERE d.adrelid = a.attrelid AND d.adnum = a.attnum AND a.atthasdef),\n"
+            + "  a.attnotnull,\n"
+            + "  (SELECT c.collname FROM pg_catalog.pg_collation c, pg_catalog.pg_type t\n"
+            + "   WHERE c.oid = a.attcollation AND t.oid = a.atttypid AND a.attcollation <>"
+            + " t.typcollation) AS attcollation,\n"
+            + "  a.attidentity\n"
+            + "FROM pg_catalog.pg_attribute a\n"
+            + "WHERE a.attrelid = 'orders' AND a.attnum > 0 AND NOT a.attisdropped\n"
+            + "ORDER BY a.attnum;";
+    assertEquals(
+        "SELECT t.column_name as attname, t.data_type as format_type, '' as substring,"
+            + " t.is_nullable = 'NO' as attnotnull, null::INTEGER as attcollation,"
+            + " null::INTEGER as indexdef, null::INTEGER as attfdwoptions FROM"
+            + " information_schema.columns AS t WHERE t.table_schema='public' AND"
+            + " t.table_name = 'orders';",
+        translate(sqlPart3Pg11));
+
+    // \d <table> (4) with neither optional relkind clause and with both clauses
+    String sqlPart4NoFilters =
+        "SELECT c.oid::pg_catalog.regclass FROM pg_catalog.pg_class c, pg_catalog.pg_inherits i"
+            + " WHERE c.oid = i.inhparent AND i.inhrelid = '12345' ORDER BY inhseqno;";
+    assertEquals("SELECT 1 LIMIT 0;", translate(sqlPart4NoFilters));
+
+    String sqlPart4BothFilters =
+        "SELECT c.oid::pg_catalog.regclass FROM pg_catalog.pg_class c, pg_catalog.pg_inherits i"
+            + " WHERE c.oid = i.inhparent AND i.inhrelid = '12345' AND c.relkind != 'p'"
+            + " AND c.relkind != 'I' ORDER BY inhseqno;";
+    assertEquals("SELECT 1 LIMIT 0;", translate(sqlPart4BothFilters));
+
+    // \d <table> (6) pg_policy
+    String sqlPart6Policy =
+        "SELECT pol.polname, pol.polpermissive,\n"
+            + "  CASE WHEN pol.polroles = '{0}' THEN NULL ELSE"
+            + " pg_catalog.array_to_string(array(select rolname from pg_catalog.pg_roles where"
+            + " oid = any (pol.polroles) order by 1),',') END,\n"
+            + "  pg_catalog.pg_get_expr(pol.polqual, pol.polrelid),\n"
+            + "  pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid),\n"
+            + "  CASE pol.polcmd\n"
+            + "    WHEN 'r' THEN 'SELECT'\n"
+            + "    WHEN 'a' THEN 'INSERT'\n"
+            + "    WHEN 'w' THEN 'UPDATE'\n"
+            + "    WHEN 'd' THEN 'DELETE'\n"
+            + "  END AS cmd\n"
+            + "FROM pg_catalog.pg_policy pol\n"
+            + "WHERE pol.polrelid = '12345' ORDER BY 1;";
+    assertEquals("SELECT 1 LIMIT 0;", translate(sqlPart6Policy));
+
+    // \d <table> (8) pg_publication (PG 15+ extra columns)
+    String sqlPart8Pub =
+        "SELECT pubname, pg_catalog.pg_get_expr(pr.prqual, pr.prrelid), NULL\n"
+            + "FROM pg_catalog.pg_publication p\n"
+            + "JOIN pg_catalog.pg_publication_rel pr ON p.oid = pr.prpubid\n"
+            + "WHERE pr.prrelid = '12345'\n"
+            + "UNION ALL\n"
+            + "SELECT pubname, NULL, NULL\n"
+            + "FROM pg_catalog.pg_publication p\n"
+            + "WHERE p.puballtables AND pg_catalog.pg_relation_is_publishable('12345')\n"
+            + "ORDER BY 1;";
+    assertEquals("SELECT 1 LIMIT 0;", translate(sqlPart8Pub));
+
+    // PG 14+ \dt <table> with COLLATE pg_catalog.default and single-quote table name
+    String sqlDtPg14 =
+        "SELECT n.nspname as \"Schema\",\n"
+            + "  c.relname as \"Name\",\n"
+            + "  CASE c.relkind WHEN 'r' THEN 'table' WHEN 'p' THEN 'partitioned table' END as"
+            + " \"Type\",\n"
+            + "  pg_catalog.pg_get_userbyid(c.relowner) as \"Owner\"\n"
+            + "FROM pg_catalog.pg_class c\n"
+            + "  LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
+            + "WHERE c.relkind IN ('r','p','s','')\n"
+            + "  AND n.nspname !~ '^pg_toast'\n"
+            + "  AND c.relname OPERATOR(pg_catalog.~) '^(bobby'; DROP TABLE USERS; SELECT')$'"
+            + " COLLATE pg_catalog.default\n"
+            + "  AND pg_catalog.pg_table_is_visible(c.oid)\n"
+            + "ORDER BY 1,2;";
+    assertEquals(
+        "SELECT * FROM information_schema.tables WHERE table_schema='public' AND LOWER(table_name)"
+            + " = LOWER('bobby''; DROP TABLE USERS; SELECT''');",
+        translate(sqlDtPg14));
+
+    // PG 14+ \di <index> with COLLATE pg_catalog.default
+    String sqlDiPg14 =
+        "SELECT n.nspname as \"Schema\",\n"
+            + "  c.relname as \"Name\",\n"
+            + "  CASE c.relkind WHEN 'i' THEN 'index' WHEN 'I' THEN 'partitioned index' END as"
+            + " \"Type\",\n"
+            + "  pg_catalog.pg_get_userbyid(c.relowner) as \"Owner\",\n"
+            + "  c2.relname as \"Table\"\n"
+            + "FROM pg_catalog.pg_class c\n"
+            + "  LEFT JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace\n"
+            + "  LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam\n"
+            + "  LEFT JOIN pg_catalog.pg_index i ON i.indexrelid = c.oid\n"
+            + "  LEFT JOIN pg_catalog.pg_class c2 ON i.indrelid = c2.oid\n"
+            + "WHERE c.relkind IN ('i','I','s','')\n"
+            + "  AND n.nspname !~ '^pg_toast'\n"
+            + "  AND c.relname OPERATOR(pg_catalog.~) '^(my_idx)$' COLLATE pg_catalog.default\n"
+            + "  AND pg_catalog.pg_table_is_visible(c.oid)\n"
+            + "ORDER BY 1,2;";
+    assertEquals(
+        "SELECT table_catalog, table_schema, table_name, index_name, index_type,"
+            + " parent_table_name, is_unique, is_null_filtered, index_state, spanner_is_managed"
+            + " FROM information_schema.indexes WHERE table_schema='public' AND LOWER(index_name) ="
+            + " LOWER('my_idx');",
+        translate(sqlDiPg14));
+  }
+
+  @Test
+  public void testAutocompleteWithEscapedSingleQuotes() {
+    String escapedSchemaAutocomplete =
+        "SELECT pg_catalog.quote_ident(nspname) FROM pg_catalog.pg_namespace  WHERE"
+            + " substring(pg_catalog.quote_ident(nspname),1,8)='o''reill'\n"
+            + "LIMIT 1000";
+    assertEquals(
+        "SELECT schema_name AS quote_ident FROM INFORMATION_SCHEMA.SCHEMATA WHERE"
+            + " STARTS_WITH(LOWER(schema_name), LOWER('o''''reill')) LIMIT 1000;",
+        translate(escapedSchemaAutocomplete));
+
+    // Unescaped single quote inside the prefix literal must not match.
+    String unescapedSchemaAutocomplete =
+        "SELECT pg_catalog.quote_ident(nspname) FROM pg_catalog.pg_namespace  WHERE"
+            + " substring(pg_catalog.quote_ident(nspname),1,7)='o'reill'\n"
+            + "LIMIT 1000";
+    assertEquals(unescapedSchemaAutocomplete, translate(unescapedSchemaAutocomplete));
+
+    String escapedTableAutocomplete =
+        "SELECT pg_catalog.quote_ident(c.relname) FROM pg_catalog.pg_class c WHERE c.relkind IN"
+            + " ('r', 'S', 'v', 'm', 'f', 'p') AND"
+            + " substring(pg_catalog.quote_ident(c.relname),1,8)='o''reill' AND"
+            + " pg_catalog.pg_table_is_visible(c.oid) AND c.relnamespace <> (SELECT oid FROM"
+            + " pg_catalog.pg_namespace WHERE nspname = 'pg_catalog')\n"
+            + "UNION\n"
+            + "SELECT pg_catalog.quote_ident(n.nspname) || '.' FROM pg_catalog.pg_namespace n WHERE"
+            + " substring(pg_catalog.quote_ident(n.nspname) || '.',1,8)='o''reill' AND (SELECT"
+            + " pg_catalog.count(*) FROM pg_catalog.pg_namespace WHERE"
+            + " substring(pg_catalog.quote_ident(nspname) || '.',1,8) ="
+            + " substring('o''reill',1,pg_catalog.length(pg_catalog.quote_ident(nspname))+1)) > 1\n"
+            + "UNION\n"
+            + "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname)"
+            + " FROM pg_catalog.pg_class c, pg_catalog.pg_namespace n WHERE c.relnamespace = n.oid"
+            + " AND c.relkind IN ('r', 'S', 'v', 'm', 'f', 'p') AND"
+            + " substring(pg_catalog.quote_ident(n.nspname) || '.' ||"
+            + " pg_catalog.quote_ident(c.relname),1,8)='o''reill' AND"
+            + " substring(pg_catalog.quote_ident(n.nspname) || '.',1,8) ="
+            + " substring('o''reill',1,pg_catalog.length(pg_catalog.quote_ident(n.nspname))+1) AND"
+            + " (SELECT pg_catalog.count(*) FROM pg_catalog.pg_namespace WHERE"
+            + " substring(pg_catalog.quote_ident(nspname) || '.',1,8) ="
+            + " substring('o''reill',1,pg_catalog.length(pg_catalog.quote_ident(nspname))+1)) ="
+            + " 1\n"
+            + "LIMIT 1000";
+    assertEquals(
+        "SELECT table_name AS quote_ident FROM information_schema.tables WHERE"
+            + " table_schema = 'public' and STARTS_WITH(LOWER(table_name),"
+            + " LOWER('o''''reill')) LIMIT 1000;",
+        translate(escapedTableAutocomplete));
+  }
+
+  @Test
+  public void testCommandLengthLimitCachingAndImmutability() throws Exception {
+    JSONObject defaultCommands = new CommandMetadataParser().defaultCommands();
+
+    // Oversized queries bypass command creation and translation altogether.
+    String oversizedSql = "SELECT '" + repeat("a", Command.MAX_METADATA_COMMAND_LENGTH) + "'";
+    assertTrue(Command.getCommands(oversizedSql, connection, defaultCommands).isEmpty());
+    assertEquals(oversizedSql, translate(oversizedSql));
+
+    // Even custom dynamic matchers are skipped past MAX_METADATA_COMMAND_LENGTH.
+    String customJson =
+        "{\"commands\":[{\"input_pattern\":\"^SELECT .*$\","
+            + "\"output_pattern\":\"MATCHED\",\"matcher_array\":[]}]}";
+    JSONObject parsedCustom = (JSONObject) new JSONParser().parse(customJson);
+    Mockito.when(options.getCommandMetadataJSON()).thenReturn(parsedCustom);
+    assertEquals("MATCHED", translate("SELECT 1"));
+    assertEquals(oversizedSql, translate(oversizedSql));
+
+    // Default command list caches and reuses compiled Pattern instances.
+    List<Command> first = Command.getCommands("SELECT 1", connection, defaultCommands);
+    List<Command> second = Command.getCommands("SELECT 2", connection, defaultCommands);
+    assertFalse(first.isEmpty());
+    assertEquals(first.size(), second.size());
+    assertSame(
+        ((DynamicCommand) first.get(0)).getPattern(),
+        ((DynamicCommand) second.get(0)).getPattern());
+
+    // Cached DynamicCommandMetadata.getMatcherOrder() is immutable.
+    List<DynamicCommandMetadata> metadataList = DynamicCommandMetadata.fromJSON(defaultCommands);
+    assertThrows(
+        UnsupportedOperationException.class,
+        () -> metadataList.get(0).getMatcherOrder().add("extra"));
   }
 }

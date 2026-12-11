@@ -30,17 +30,13 @@ public class DynamicCommand extends Command {
   private final DynamicCommandMetadata metadata;
 
   DynamicCommand(String sql, DynamicCommandMetadata metadata) {
-    super(getPattern(metadata).matcher(sql));
+    super(metadata.getCompiledInputPattern().matcher(sql));
     this.metadata = metadata;
   }
 
   @Override
   public Pattern getPattern() {
-    return getPattern(this.metadata);
-  }
-
-  private static Pattern getPattern(DynamicCommandMetadata metadata) {
-    return Pattern.compile(metadata.getInputPattern());
+    return this.metadata.getCompiledInputPattern();
   }
 
   @Override

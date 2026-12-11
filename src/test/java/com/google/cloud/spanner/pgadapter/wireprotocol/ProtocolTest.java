@@ -81,6 +81,7 @@ import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -106,6 +107,12 @@ public class ProtocolTest {
   @Mock private IntermediatePortalStatement intermediatePortalStatement;
   @Mock private ConnectionMetadata connectionMetadata;
   @Mock private DataOutputStream outputStream;
+
+  @Before
+  public void setupConnectionHandler() {
+    when(connectionHandler.getMaxMessageLength())
+        .thenReturn(OptionsMetadata.DEFAULT_MAX_MESSAGE_LENGTH);
+  }
 
   private byte[] intToBytes(int value) {
     byte[] parameters = new byte[4];
@@ -419,11 +426,13 @@ public class ProtocolTest {
     String payload =
         "SELECT * FROM users WHERE name = $1 /*This is a comment*/ --this is another comment\0";
 
-    byte[] length = intToBytes(4 + statementName.length() + payload.length() + 1);
+    byte[] parameterCount = {0, 0};
+    byte[] length =
+        intToBytes(4 + statementName.length() + payload.length() + parameterCount.length);
 
     byte[] value =
         Bytes.concat(
-            messageMetadata, length, statementName.getBytes(), payload.getBytes(), intToBytes(0));
+            messageMetadata, length, statementName.getBytes(), payload.getBytes(), parameterCount);
 
     int[] expectedParameterDataTypes = new int[0];
     String expectedSQL =

@@ -22,12 +22,12 @@ class ItemRowProducer extends AbstractRowProducer {
   private static final String TABLE = "item";
   private static final String COLUMNS =
       """
-    i_id,
-    i_im_id,
-    i_name,
-    i_price,
-    i_data
-    """;
+      i_id,
+      i_im_id,
+      i_name,
+      i_price,
+      i_data
+      """;
 
   ItemRowProducer(DataLoadStatus status, long rowCount) {
     super(TABLE, COLUMNS, rowCount, status::incItem);

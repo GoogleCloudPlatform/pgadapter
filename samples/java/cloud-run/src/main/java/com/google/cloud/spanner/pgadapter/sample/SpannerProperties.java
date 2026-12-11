@@ -15,9 +15,7 @@
 package com.google.cloud.spanner.pgadapter.sample;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.stereotype.Component;
 
-@Component
 @ConfigurationProperties("spanner")
 public class SpannerProperties {
 

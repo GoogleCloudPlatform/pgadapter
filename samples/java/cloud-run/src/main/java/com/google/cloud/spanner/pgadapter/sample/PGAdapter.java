@@ -65,6 +65,11 @@ public class PGAdapter {
     return server;
   }
 
+  /** Returns the underlying {@link ProxyServer} instance. */
+  ProxyServer getServer() {
+    return this.server;
+  }
+
   /** Gracefully shuts down PGAdapter. Call this method when the application is stopping. */
   void stopPGAdapter() {
     if (this.server != null) {

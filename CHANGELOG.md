@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.57.0](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.56.4...v0.57.0) (2026-12-02)
+
+
+### Features
+
+* use the default isolation level of the database ([#5205](https://github.com/GoogleCloudPlatform/pgadapter/issues/5205)) ([455d453](https://github.com/GoogleCloudPlatform/pgadapter/commit/455d453d50ac60409a44158e63329d87ecaa7ee2))
+
+
+### Bug Fixes
+
+* bound wire message length and allocate buffers incrementally ([#5234](https://github.com/GoogleCloudPlatform/pgadapter/issues/5234)) ([4207165](https://github.com/GoogleCloudPlatform/pgadapter/commit/4207165b32c542d2896df2d2b4ee9a97336b7afc))
+* bound wire message parameters and reject pre-auth control messages ([#5239](https://github.com/GoogleCloudPlatform/pgadapter/issues/5239)) ([cd1a1e5](https://github.com/GoogleCloudPlatform/pgadapter/commit/cd1a1e598c334252a798d26eb5629246aa0b7643))
+* **deps:** pin distroless java25-debian13 base image digest ([#5231](https://github.com/GoogleCloudPlatform/pgadapter/issues/5231)) ([4d2fd89](https://github.com/GoogleCloudPlatform/pgadapter/commit/4d2fd894f947ce11d55bfea4def3c2eafcb00b09))
+* **deps:** update base container image digests in Dockerfiles ([#5270](https://github.com/GoogleCloudPlatform/pgadapter/issues/5270)) ([cf5fbaa](https://github.com/GoogleCloudPlatform/pgadapter/commit/cf5fbaa36c11f023597d74cd6a06ae749ed02957))
+* **deps:** update base OS container image digests ([#5217](https://github.com/GoogleCloudPlatform/pgadapter/issues/5217)) ([17f3749](https://github.com/GoogleCloudPlatform/pgadapter/commit/17f374946a353bf7c88beb2315dedc8a3a8d0a8d))
+* **deps:** update maven base image digest in Dockerfiles ([#5265](https://github.com/GoogleCloudPlatform/pgadapter/issues/5265)) ([92ea9f7](https://github.com/GoogleCloudPlatform/pgadapter/commit/92ea9f70ede6ddb365c1b891b93084ac327903c1))
+* **deps:** update maven builder base image digest ([#5218](https://github.com/GoogleCloudPlatform/pgadapter/issues/5218)) ([e3ec938](https://github.com/GoogleCloudPlatform/pgadapter/commit/e3ec938744c5b9dd9fdcc5cb48a5e952d05502a5))
+* harden and optimize binary array parsing ([#5267](https://github.com/GoogleCloudPlatform/pgadapter/issues/5267)) ([f32534e](https://github.com/GoogleCloudPlatform/pgadapter/commit/f32534eadcc6b5342dce43610765aef96d24f2a5))
+* prevent DoS when parsing integer parameters in scientific notation ([#5219](https://github.com/GoogleCloudPlatform/pgadapter/issues/5219)) ([3c3505c](https://github.com/GoogleCloudPlatform/pgadapter/commit/3c3505ca9a1e2835791ad7b5abfb6eec22346326))
+* prevent infinite loop and NPE on malformed CREATE TABLE statements ([#5226](https://github.com/GoogleCloudPlatform/pgadapter/issues/5226)) ([85ed520](https://github.com/GoogleCloudPlatform/pgadapter/commit/85ed52042c61818406a74a27c309d7f06a457200))
+* prevent infinite loop on truncated binary COPY header extension ([#5227](https://github.com/GoogleCloudPlatform/pgadapter/issues/5227)) ([c31f4c9](https://github.com/GoogleCloudPlatform/pgadapter/commit/c31f4c9d59d332df3656c11addbaab7c2b1481af))
+* prevent polynomial ReDoS in psql meta-command regexes ([#5268](https://github.com/GoogleCloudPlatform/pgadapter/issues/5268)) ([9e10d7f](https://github.com/GoogleCloudPlatform/pgadapter/commit/9e10d7f305d1f1cea2e8c5d084c49f4a92f5f95c))
+* prevent quadratic ReDoS when normalizing LIKE operators ([#5266](https://github.com/GoogleCloudPlatform/pgadapter/issues/5266)) ([4e02f0a](https://github.com/GoogleCloudPlatform/pgadapter/commit/4e02f0a7171b88dd7238bf82b0bf47954e2d3877))
+* prevent unbounded memory allocation in binary COPY parser ([#5232](https://github.com/GoogleCloudPlatform/pgadapter/issues/5232)) ([80c94d8](https://github.com/GoogleCloudPlatform/pgadapter/commit/80c94d8b4091eb334dd3139ed7e27b8843db0e4e))
+* redact credentials and cancel secrets from PGAdapter logs ([#5220](https://github.com/GoogleCloudPlatform/pgadapter/issues/5220)) ([e0bbc27](https://github.com/GoogleCloudPlatform/pgadapter/commit/e0bbc27c61d7f10c3f456fa6c248899af7b1517e))
+* unflake Drizzle sample stale read and retry aborted transactions ([#5223](https://github.com/GoogleCloudPlatform/pgadapter/issues/5223)) ([6be7807](https://github.com/GoogleCloudPlatform/pgadapter/commit/6be7807bc398b484fd25908ac5ce81d8648b80d5))
+* use 25-jre-noble base image and remove gateway_main from emulator ([#5264](https://github.com/GoogleCloudPlatform/pgadapter/issues/5264)) ([297c4c7](https://github.com/GoogleCloudPlatform/pgadapter/commit/297c4c720e20a0a7f841e40c2970521b15818c1b))
+
+
+### Dependencies
+
+* update dependency com.google.googlejavaformat:google-java-format to v2 ([#5122](https://github.com/GoogleCloudPlatform/pgadapter/issues/5122)) ([470c511](https://github.com/GoogleCloudPlatform/pgadapter/commit/470c51108bc7d7c48cc96127182f24579f2daa2c))
+* update dependency com.google.re2j:re2j to v1.9 ([#5248](https://github.com/GoogleCloudPlatform/pgadapter/issues/5248)) ([ababcd0](https://github.com/GoogleCloudPlatform/pgadapter/commit/ababcd050bf8174ab292e9d586b9ab5874451679))
+* update dependency google.auth to v2.63.1 ([#5249](https://github.com/GoogleCloudPlatform/pgadapter/issues/5249)) ([3d8c293](https://github.com/GoogleCloudPlatform/pgadapter/commit/3d8c29325d4e12e5ac03be7569174f10cb304e2b))
+* update dependency gunicorn to v27 ([#5170](https://github.com/GoogleCloudPlatform/pgadapter/issues/5170)) ([da031a0](https://github.com/GoogleCloudPlatform/pgadapter/commit/da031a0faaf42186daf5d480c159b27ec0cca0af))
+* update dependency json to '&lt; 3.2.1' ([#5250](https://github.com/GoogleCloudPlatform/pgadapter/issues/5250)) ([035fa86](https://github.com/GoogleCloudPlatform/pgadapter/commit/035fa86b907f28d9908d05400b22131cdf3d462a))
+* update dependency npgsql to 10.0.4 ([#5241](https://github.com/GoogleCloudPlatform/pgadapter/issues/5241)) ([f107140](https://github.com/GoogleCloudPlatform/pgadapter/commit/f107140f8bc6917ccbaed2b4d150d59ab00dc891))
+* update dependency org.hibernate.orm:hibernate-core to v7.4.17.final ([#5214](https://github.com/GoogleCloudPlatform/pgadapter/issues/5214)) ([e5dfc5c](https://github.com/GoogleCloudPlatform/pgadapter/commit/e5dfc5cd3995274c15da1cbd8f2996327d4e8903))
+* update dependency org.postgresql:postgresql to v42.7.15 ([#5242](https://github.com/GoogleCloudPlatform/pgadapter/issues/5242)) ([ca418d8](https://github.com/GoogleCloudPlatform/pgadapter/commit/ca418d81d215cc31a485ebdfcae7f4ae38cc37ab))
+* update dependency org.springframework.boot:spring-boot-dependencies to v4.2.0 ([#5216](https://github.com/GoogleCloudPlatform/pgadapter/issues/5216)) ([a0c4571](https://github.com/GoogleCloudPlatform/pgadapter/commit/a0c4571d1414562f1fc7d0cfbc78bd1d707d4aef))
+* update dependency org.springframework.boot:spring-boot-starter-parent to v4.2.0 ([#5081](https://github.com/GoogleCloudPlatform/pgadapter/issues/5081)) ([363a5c3](https://github.com/GoogleCloudPlatform/pgadapter/commit/363a5c3cc4f11d5b28bbe02d5bdf2d026b316692))
+* update dependency python ([#5102](https://github.com/GoogleCloudPlatform/pgadapter/issues/5102)) ([33e9ff3](https://github.com/GoogleCloudPlatform/pgadapter/commit/33e9ff32f1c683ca223441f9f327f2be0b32ba64))
+* update dependency ruby to v4.0.10 ([#5215](https://github.com/GoogleCloudPlatform/pgadapter/issues/5215)) ([93bfe73](https://github.com/GoogleCloudPlatform/pgadapter/commit/93bfe73a8635f37d36b193862473d2f0b364fafe))
+* update dependency testcontainers to 4.17.0 ([#5193](https://github.com/GoogleCloudPlatform/pgadapter/issues/5193)) ([39c37f5](https://github.com/GoogleCloudPlatform/pgadapter/commit/39c37f519a39da261ba7ef1d4557a74d550f0475))
+* update gcr.io/google.com/cloudsdktool/google-cloud-cli docker tag to v594 ([#5203](https://github.com/GoogleCloudPlatform/pgadapter/issues/5203)) ([b8ffcea](https://github.com/GoogleCloudPlatform/pgadapter/commit/b8ffcea1e4f69169c1f46db6278fc4ac25ba2edf))
+* update gcr.io/google.com/cloudsdktool/google-cloud-cli docker tag to v594.0.1 ([#5243](https://github.com/GoogleCloudPlatform/pgadapter/issues/5243)) ([9847aeb](https://github.com/GoogleCloudPlatform/pgadapter/commit/9847aeb866a48802cee6d0c27d9d3bd9caa55ac5))
+* update maven docker tag to v3.10.2 ([#5245](https://github.com/GoogleCloudPlatform/pgadapter/issues/5245)) ([6dad247](https://github.com/GoogleCloudPlatform/pgadapter/commit/6dad2477082c6dbf49bdb8c100c585c4d27634d2))
+* update module cloud.google.com/go/spanner to v1.96.2 ([#5246](https://github.com/GoogleCloudPlatform/pgadapter/issues/5246)) ([6a61c3a](https://github.com/GoogleCloudPlatform/pgadapter/commit/6a61c3a9dc2d2690fa610ea9f57525103fa04d4e))
+* update module github.com/googlecloudplatform/pgadapter/wrappers/golang to v0.56.4 ([#5209](https://github.com/GoogleCloudPlatform/pgadapter/issues/5209)) ([679a312](https://github.com/GoogleCloudPlatform/pgadapter/commit/679a312f607577f50725a350ce241a77d33e0f0a))
+* update module github.com/montanaflynn/stats to v0.15.0 ([#5254](https://github.com/GoogleCloudPlatform/pgadapter/issues/5254)) ([9a33e8b](https://github.com/GoogleCloudPlatform/pgadapter/commit/9a33e8b6e74b4fea027d8d65116806e3cb9a76e5))
+* update module google.golang.org/api to v0.317.0 ([#5251](https://github.com/GoogleCloudPlatform/pgadapter/issues/5251)) ([ca484f2](https://github.com/GoogleCloudPlatform/pgadapter/commit/ca484f24b7d31eb64c83503d894fce9bda7b4509))
+* update ruby/setup-ruby action to v1.341.0 ([#5200](https://github.com/GoogleCloudPlatform/pgadapter/issues/5200)) ([593cc79](https://github.com/GoogleCloudPlatform/pgadapter/commit/593cc79de618c1a0834d3cc07b3770add1162e29))
+* update ruby/setup-ruby action to v1.346.0 ([#5257](https://github.com/GoogleCloudPlatform/pgadapter/issues/5257)) ([c79145d](https://github.com/GoogleCloudPlatform/pgadapter/commit/c79145d59f8567b54e87aa0267ec279d0106ad3c))
+* update spring-boot.version to v4.2.0 ([#5252](https://github.com/GoogleCloudPlatform/pgadapter/issues/5252)) ([96ef1e6](https://github.com/GoogleCloudPlatform/pgadapter/commit/96ef1e6cddc4f8acc80f2353fc589603f66a510d))
+
 ## [0.56.4](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.56.3...v0.56.4) (2026-11-18)
 
 

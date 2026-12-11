@@ -103,6 +103,7 @@ public class ProxyServer extends AbstractApiService {
   private static final int MAX_DEBUG_MESSAGES = 100_000;
 
   private final boolean debugMode;
+  private final int maxMessageLength;
   private final ConcurrentLinkedQueue<WireMessage> debugMessages = new ConcurrentLinkedQueue<>();
   private final AtomicInteger debugMessageCount = new AtomicInteger();
 
@@ -192,6 +193,7 @@ public class ProxyServer extends AbstractApiService {
     this.localPort = optionsMetadata.getProxyPort();
     this.properties = properties;
     this.debugMode = optionsMetadata.isDebugMode();
+    this.maxMessageLength = optionsMetadata.getMaxMessageLength();
     this.threadFactory =
         ThreadFactoryUtil.createVirtualOrPlatformDaemonThreadFactory(
             "ConnectionHandler", optionsMetadata.isUseVirtualThreads());
@@ -200,6 +202,10 @@ public class ProxyServer extends AbstractApiService {
 
   public MessageReader getMessageReader() {
     return this.messageReader;
+  }
+
+  public int getMaxMessageLength() {
+    return this.maxMessageLength;
   }
 
   private void addConnectionProperties() {
@@ -233,9 +239,8 @@ public class ProxyServer extends AbstractApiService {
         boolean first = true;
         for (InetAddress address : InetAddress.getAllByName("localhost")) {
           final boolean waitForTcpLatch = !first;
-          serverSocketsBuilder.add(
-              (startupLatch, stoppedLatch) ->
-                  runTcpServer(waitForTcpLatch, address, startupLatch, stoppedLatch));
+          serverSocketsBuilder.add((startupLatch, stoppedLatch) ->
+              runTcpServer(waitForTcpLatch, address, startupLatch, stoppedLatch));
           first = false;
         }
       }
@@ -445,19 +450,17 @@ public class ProxyServer extends AbstractApiService {
         // continue to listen for new incoming connection requests as quickly as possible.
         // This prevents connection timeouts if there is a large 'connect storm' (i.e. a client
         // sends a large number of connection requests at the same time).
-        createConnectionHandlerExecutor.submit(
-            () -> {
-              try {
-                createConnectionHandler(socket);
-              } catch (SocketException socketException) {
-                logger.log(
-                    Level.WARNING,
-                    () ->
-                        String.format(
-                            "Failed to create connection on socket %s: %s.",
-                            socket, socketException));
-              }
-            });
+        createConnectionHandlerExecutor.submit(() -> {
+          try {
+            createConnectionHandler(socket);
+          } catch (SocketException socketException) {
+            logger.log(
+                Level.WARNING,
+                () ->
+                    String.format(
+                        "Failed to create connection on socket %s: %s.", socket, socketException));
+          }
+        });
       }
     } catch (SocketException e) {
       // This is a normal and expected exception when the server is shutting down.

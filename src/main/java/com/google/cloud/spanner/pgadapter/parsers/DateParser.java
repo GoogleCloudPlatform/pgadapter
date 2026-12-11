@@ -71,11 +71,16 @@ public class DateParser extends Parser<Date> {
 
   /** Converts the binary data to a {@link Date}. */
   public static Date toDate(@Nonnull byte[] data) {
-    if (data.length < 4) {
+    return toDate(data, 0, data.length);
+  }
+
+  /** Converts the binary data slice to a {@link Date}. */
+  static Date toDate(@Nonnull byte[] data, int offset, int length) {
+    if (length < 4) {
       throw SpannerExceptionFactory.newSpannerException(
-          ErrorCode.INVALID_ARGUMENT, "Invalid length for date: " + data.length);
+          ErrorCode.INVALID_ARGUMENT, "Invalid length for date: " + length);
     }
-    long days = ByteConverter.int4(data, 0) + PG_EPOCH_DAYS;
+    long days = ByteConverter.int4(data, offset) + PG_EPOCH_DAYS;
     LocalDate localDate = LocalDate.ofEpochDay(validateRange(days));
     return Date.fromYearMonthDay(
         localDate.getYear(), localDate.getMonthValue(), localDate.getDayOfMonth());

@@ -20,6 +20,7 @@ import static com.google.cloud.spanner.pgadapter.ITPsqlTest.POSTGRES_PASSWORD;
 import static com.google.cloud.spanner.pgadapter.ITPsqlTest.POSTGRES_PORT;
 import static com.google.cloud.spanner.pgadapter.ITPsqlTest.POSTGRES_USER;
 import static com.google.cloud.spanner.pgadapter.ProxyServer.CONNECTION_HANDLERS;
+import static com.google.cloud.spanner.pgadapter.statements.CopyToStatement.COPY_BINARY_HEADER;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -34,6 +35,7 @@ import com.google.cloud.spanner.MockSpannerServiceImpl.SimulatedExecutionTime;
 import com.google.cloud.spanner.MockSpannerServiceImpl.StatementResult;
 import com.google.cloud.spanner.pgadapter.error.SQLState;
 import com.google.cloud.spanner.pgadapter.metadata.OptionsMetadata;
+import com.google.cloud.spanner.pgadapter.statements.CopyToStatement;
 import com.google.cloud.spanner.pgadapter.wireprotocol.StartupMessage;
 import com.google.common.base.Stopwatch;
 import com.google.common.base.Strings;
@@ -2683,6 +2685,373 @@ public class CopyInMockServerTest extends AbstractMockServerTest {
       socket.close();
     }
 
+    waitForActiveConnectionHandlersToClose();
+  }
+
+  @Test
+  public void testCopyIn_BinaryLargeValidCopyDataAndField() throws Exception {
+    setupCopyInformationSchemaResults();
+
+    String largeName = Strings.repeat("a", 200_000);
+    byte[] largeNameBytes = largeName.getBytes(StandardCharsets.UTF_8);
+
+    ByteArrayOutputStream copyPayload = new ByteArrayOutputStream();
+    try (DataOutputStream copyDataStream = new DataOutputStream(copyPayload)) {
+      copyDataStream.write(COPY_BINARY_HEADER);
+      copyDataStream.writeInt(0); // flags
+      copyDataStream.writeInt(0); // header extension length
+      // Row 1: large field (> READ_CHUNK_SIZE and > pipe buffer size 64 KiB)
+      copyDataStream.writeShort(3);
+      copyDataStream.writeInt(8);
+      copyDataStream.writeLong(1L);
+      copyDataStream.writeInt(8);
+      copyDataStream.writeLong(30L);
+      copyDataStream.writeInt(largeNameBytes.length);
+      copyDataStream.write(largeNameBytes);
+      // Row 2: normal row in the same CopyData message
+      byte[] smallNameBytes = "bob".getBytes(StandardCharsets.UTF_8);
+      copyDataStream.writeShort(3);
+      copyDataStream.writeInt(8);
+      copyDataStream.writeLong(2L);
+      copyDataStream.writeInt(8);
+      copyDataStream.writeLong(40L);
+      copyDataStream.writeInt(smallNameBytes.length);
+      copyDataStream.write(smallNameBytes);
+      copyDataStream.writeShort(-1); // trailer
+    }
+    byte[] payloadBytes = copyPayload.toByteArray();
+
+    try (Connection connection = DriverManager.getConnection(createUrl())) {
+      CopyManager copyManager = new CopyManager(connection.unwrap(BaseConnection.class));
+      long copied =
+          copyManager.copyIn(
+              "COPY users FROM STDIN (FORMAT BINARY);", new ByteArrayInputStream(payloadBytes));
+      assertEquals(2L, copied);
+    }
+
+    List<CommitRequest> commitRequests = mockSpanner.getRequestsOfType(CommitRequest.class);
+    assertEquals(1, commitRequests.size());
+    CommitRequest commitRequest = commitRequests.get(0);
+    assertEquals(1, commitRequest.getMutationsCount());
+    Mutation mutation = commitRequest.getMutations(0);
+    assertEquals(OperationCase.INSERT, mutation.getOperationCase());
+    assertEquals(2, mutation.getInsert().getValuesCount());
+    assertEquals("1", mutation.getInsert().getValues(0).getValues(0).getStringValue());
+    assertEquals("30", mutation.getInsert().getValues(0).getValues(1).getStringValue());
+    assertEquals(largeName, mutation.getInsert().getValues(0).getValues(2).getStringValue());
+    assertEquals("2", mutation.getInsert().getValues(1).getValues(0).getStringValue());
+    assertEquals("40", mutation.getInsert().getValues(1).getValues(1).getStringValue());
+    assertEquals("bob", mutation.getInsert().getValues(1).getValues(2).getStringValue());
+
+    waitForActiveConnectionHandlersToClose();
+  }
+
+  @Test
+  public void testCopyIn_BinaryFieldLengthExceedsMaxReturnsError() throws Exception {
+    assumeFalse(useDomainSocket);
+    setupCopyInformationSchemaResults();
+
+    try (Socket socket = connectAndStartup();
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream())) {
+      byte[] sqlBytes = "COPY users FROM STDIN (FORMAT BINARY);\0".getBytes(StandardCharsets.UTF_8);
+      outputStream.writeByte('Q');
+      outputStream.writeInt(4 + sqlBytes.length);
+      outputStream.write(sqlBytes);
+      outputStream.flush();
+
+      assertEquals('G', (char) inputStream.readByte());
+      int copyInLength = inputStream.readInt();
+      inputStream.skipBytes(copyInLength - 4);
+
+      // Send a minimal binary COPY payload claiming a ~2 GiB field without sending the field data.
+      ByteArrayOutputStream copyPayload = new ByteArrayOutputStream();
+      try (DataOutputStream copyDataStream = new DataOutputStream(copyPayload)) {
+        copyDataStream.write(COPY_BINARY_HEADER);
+        copyDataStream.writeInt(0); // flags
+        copyDataStream.writeInt(0); // header extension length
+        copyDataStream.writeShort(3); // field count
+        copyDataStream.writeInt(0x7ffffff0); // oversized field length
+      }
+      byte[] payloadBytes = copyPayload.toByteArray();
+      outputStream.writeByte('d');
+      outputStream.writeInt(4 + payloadBytes.length);
+      outputStream.write(payloadBytes);
+      outputStream.writeByte('c');
+      outputStream.writeInt(4);
+      outputStream.flush();
+
+      assertEquals('E', (char) inputStream.readByte());
+      int errorLength = inputStream.readInt();
+      byte[] errorBytes = new byte[errorLength - 4];
+      inputStream.readFully(errorBytes);
+      String errorPayload = new String(errorBytes, StandardCharsets.UTF_8);
+      assertTrue(errorPayload.contains("exceeds maximum allowed length"));
+
+      assertEquals('Z', (char) inputStream.readByte());
+      int readyLength = inputStream.readInt();
+      inputStream.skipBytes(readyLength - 4);
+
+      outputStream.writeByte('X');
+      outputStream.writeInt(4);
+      outputStream.flush();
+    }
+
+    assertEquals(0, mockSpanner.getRequestsOfType(CommitRequest.class).size());
+    waitForActiveConnectionHandlersToClose();
+  }
+
+  @Test
+  public void testCopyIn_BinaryHeaderExtension() throws Exception {
+    setupCopyInformationSchemaResults();
+
+    ByteArrayOutputStream chunkOneByteStream = new ByteArrayOutputStream();
+    try (DataOutputStream chunkOneDataStream = new DataOutputStream(chunkOneByteStream)) {
+      chunkOneDataStream.write(CopyToStatement.COPY_BINARY_HEADER);
+      chunkOneDataStream.writeInt(0); // flags
+      chunkOneDataStream.writeInt(16_384); // header extension length (> 8 KiB buffer)
+      chunkOneDataStream.write(new byte[6_000]); // partial extension bytes in first CopyData frame
+    }
+    byte[] chunkOne = chunkOneByteStream.toByteArray();
+
+    ByteArrayOutputStream chunkTwoByteStream = new ByteArrayOutputStream();
+    try (DataOutputStream chunkTwoDataStream = new DataOutputStream(chunkTwoByteStream)) {
+      chunkTwoDataStream.write(
+          new byte[10_384]); // remaining extension bytes in second CopyData frame
+      chunkTwoDataStream.writeShort(3); // field count for users (id, age, name)
+      chunkTwoDataStream.writeInt(8);
+      chunkTwoDataStream.writeLong(1L);
+      chunkTwoDataStream.writeInt(8);
+      chunkTwoDataStream.writeLong(25L);
+      byte[] nameBytes = "alice".getBytes(StandardCharsets.UTF_8);
+      chunkTwoDataStream.writeInt(nameBytes.length);
+      chunkTwoDataStream.write(nameBytes);
+      chunkTwoDataStream.writeShort(-1); // trailer
+    }
+    byte[] chunkTwo = chunkTwoByteStream.toByteArray();
+
+    try (Connection connection = DriverManager.getConnection(createUrl())) {
+      CopyManager copyManager = new CopyManager(connection.unwrap(BaseConnection.class));
+      CopyIn copyOperation = copyManager.copyIn("COPY users FROM STDIN BINARY;");
+      copyOperation.writeToCopy(chunkOne, 0, chunkOne.length);
+      copyOperation.writeToCopy(chunkTwo, 0, chunkTwo.length);
+      assertEquals(1L, copyOperation.endCopy());
+
+      try (ResultSet resultSet = connection.createStatement().executeQuery("SELECT 1")) {
+        assertTrue(resultSet.next());
+        assertEquals(1L, resultSet.getLong(1));
+        assertFalse(resultSet.next());
+      }
+    }
+
+    List<CommitRequest> commitRequests = mockSpanner.getRequestsOfType(CommitRequest.class);
+    assertEquals(1, commitRequests.size());
+    CommitRequest commitRequest = commitRequests.get(0);
+    assertEquals(1, commitRequest.getMutationsCount());
+    Mutation mutation = commitRequest.getMutations(0);
+    assertEquals(OperationCase.INSERT, mutation.getOperationCase());
+    assertEquals(3, mutation.getInsert().getColumnsCount());
+    assertEquals(1, mutation.getInsert().getValuesCount());
+    assertEquals("1", mutation.getInsert().getValues(0).getValues(0).getStringValue());
+    assertEquals("25", mutation.getInsert().getValues(0).getValues(1).getStringValue());
+    assertEquals("alice", mutation.getInsert().getValues(0).getValues(2).getStringValue());
+
+    waitForActiveConnectionHandlersToClose();
+  }
+
+  @Test
+  public void testCopyIn_BinaryTruncatedHeaderExtension() throws Exception {
+    setupCopyInformationSchemaResults();
+
+    ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
+    try (DataOutputStream dataOutputStream = new DataOutputStream(byteArrayOutputStream)) {
+      dataOutputStream.write(CopyToStatement.COPY_BINARY_HEADER);
+      dataOutputStream.writeInt(0); // flags
+      dataOutputStream.writeInt(100); // positive header extension length with no extension bytes
+    }
+    byte[] truncatedHeader = byteArrayOutputStream.toByteArray();
+
+    try (Connection connection = DriverManager.getConnection(createUrl())) {
+      CopyManager copyManager = new CopyManager(connection.unwrap(BaseConnection.class));
+      PSQLException exception =
+          assertThrows(
+              PSQLException.class,
+              () ->
+                  copyManager.copyIn(
+                      "COPY users FROM STDIN BINARY;", new ByteArrayInputStream(truncatedHeader)));
+      assertEquals(SQLState.RaiseException.toString(), exception.getSQLState());
+      assertTrue(exception.getMessage().contains("Failed to read binary file header"));
+
+      try (ResultSet resultSet = connection.createStatement().executeQuery("SELECT 1")) {
+        assertTrue(resultSet.next());
+        assertEquals(1L, resultSet.getLong(1));
+        assertFalse(resultSet.next());
+      }
+    }
+
+    assertTrue(mockSpanner.getRequestsOfType(CommitRequest.class).isEmpty());
+    waitForActiveConnectionHandlersToClose();
+  }
+
+  @Test
+  public void testCopyIn_BinaryNegativeHeaderExtensionLength() throws Exception {
+    setupCopyInformationSchemaResults();
+
+    ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
+    try (DataOutputStream dataOutputStream = new DataOutputStream(byteArrayOutputStream)) {
+      dataOutputStream.write(CopyToStatement.COPY_BINARY_HEADER);
+      dataOutputStream.writeInt(0); // flags
+      dataOutputStream.writeInt(-1); // negative header extension length
+    }
+    byte[] invalidHeader = byteArrayOutputStream.toByteArray();
+
+    try (Connection connection = DriverManager.getConnection(createUrl())) {
+      CopyManager copyManager = new CopyManager(connection.unwrap(BaseConnection.class));
+      PSQLException exception =
+          assertThrows(
+              PSQLException.class,
+              () ->
+                  copyManager.copyIn(
+                      "COPY users FROM STDIN BINARY;", new ByteArrayInputStream(invalidHeader)));
+      assertEquals(SQLState.RaiseException.toString(), exception.getSQLState());
+      assertTrue(exception.getMessage().contains("Invalid header extension length: -1"));
+
+      try (ResultSet resultSet = connection.createStatement().executeQuery("SELECT 1")) {
+        assertTrue(resultSet.next());
+        assertEquals(1L, resultSet.getLong(1));
+        assertFalse(resultSet.next());
+      }
+    }
+
+    assertTrue(mockSpanner.getRequestsOfType(CommitRequest.class).isEmpty());
+    waitForActiveConnectionHandlersToClose();
+  }
+
+  @Test
+  public void testCopyIn_BinaryTruncatedHeaderExtension_ClientDisconnect() throws Exception {
+    assumeFalse(useDomainSocket);
+    setupCopyInformationSchemaResults();
+
+    ByteArrayOutputStream byteArrayOutputStream = new ByteArrayOutputStream();
+    try (DataOutputStream dataOutputStream = new DataOutputStream(byteArrayOutputStream)) {
+      dataOutputStream.write(CopyToStatement.COPY_BINARY_HEADER);
+      dataOutputStream.writeInt(0); // flags
+      dataOutputStream.writeInt(100); // positive header extension length with no extension bytes
+    }
+    byte[] truncatedHeader = byteArrayOutputStream.toByteArray();
+
+    try (Socket socket = connectAndStartup();
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream())) {
+      byte[] sqlBytes = "COPY users FROM STDIN BINARY;\0".getBytes(StandardCharsets.UTF_8);
+      outputStream.writeByte('Q');
+      outputStream.writeInt(4 + sqlBytes.length);
+      outputStream.write(sqlBytes);
+      outputStream.flush();
+
+      char responseType = (char) inputStream.readByte();
+      assertEquals('G', responseType);
+      int length = inputStream.readInt();
+      inputStream.skipBytes(length - 4);
+
+      outputStream.writeByte('d');
+      outputStream.writeInt(4 + truncatedHeader.length);
+      outputStream.write(truncatedHeader);
+      outputStream.flush();
+
+      // Disconnect abruptly while skipFully is blocked waiting for remaining extension bytes.
+      socket.close();
+    }
+
+    assertTrue(mockSpanner.getRequestsOfType(CommitRequest.class).isEmpty());
+    waitForActiveConnectionHandlersToClose();
+  }
+
+  @Test(timeout = 30_000L)
+  public void testCopyIn_CopyDataMessageLengthTooLarge_TerminatesConnection() throws Exception {
+    assumeFalse(useDomainSocket);
+    setupCopyInformationSchemaResults();
+
+    try (Socket socket = connectAndStartup();
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream())) {
+      byte[] sqlBytes = "COPY users FROM STDIN;\0".getBytes(StandardCharsets.UTF_8);
+      outputStream.writeByte('Q');
+      outputStream.writeInt(4 + sqlBytes.length);
+      outputStream.write(sqlBytes);
+      outputStream.flush();
+
+      char responseType = (char) inputStream.readByte();
+      assertEquals('G', responseType);
+      int length = inputStream.readInt();
+      inputStream.skipBytes(length - 4);
+
+      // Send one valid CopyData row first so CopyStatement/MutationWriter has active data buffered.
+      byte[] validRow = "5\t5\t5\n".getBytes(StandardCharsets.UTF_8);
+      outputStream.writeByte('d');
+      outputStream.writeInt(4 + validRow.length);
+      outputStream.write(validRow);
+
+      // Send 5-byte CopyDataMessage header claiming ~2 GB length without sending any payload.
+      outputStream.writeByte('d');
+      outputStream.writeInt(Integer.MAX_VALUE);
+      outputStream.flush();
+
+      assertEquals('E', inputStream.readByte());
+      int errorLength = inputStream.readInt();
+      byte[] errorBytes = new byte[errorLength - 4];
+      inputStream.readFully(errorBytes);
+      String errorPayload = new String(errorBytes, StandardCharsets.UTF_8);
+      assertTrue(errorPayload.contains("FATAL"));
+      assertTrue(errorPayload.contains("08P01"));
+      assertTrue(errorPayload.contains("invalid length of copy data message"));
+      assertTrue(errorPayload.contains("max_message_length"));
+
+      assertEquals(-1, inputStream.read());
+    }
+
+    assertTrue(mockSpanner.getRequestsOfType(CommitRequest.class).isEmpty());
+    waitForActiveConnectionHandlersToClose();
+  }
+
+  @Test(timeout = 30_000L)
+  public void testCopyIn_CopyDataMessageLengthTooSmall_TerminatesConnection() throws Exception {
+    assumeFalse(useDomainSocket);
+    setupCopyInformationSchemaResults();
+
+    for (int invalidLength : new int[] {3, -1}) {
+      try (Socket socket = connectAndStartup();
+          DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream());
+          DataInputStream inputStream = new DataInputStream(socket.getInputStream())) {
+        byte[] sqlBytes = "COPY users FROM STDIN;\0".getBytes(StandardCharsets.UTF_8);
+        outputStream.writeByte('Q');
+        outputStream.writeInt(4 + sqlBytes.length);
+        outputStream.write(sqlBytes);
+        outputStream.flush();
+
+        char responseType = (char) inputStream.readByte();
+        assertEquals('G', responseType);
+        int length = inputStream.readInt();
+        inputStream.skipBytes(length - 4);
+
+        outputStream.writeByte('d');
+        outputStream.writeInt(invalidLength);
+        outputStream.flush();
+
+        assertEquals('E', inputStream.readByte());
+        int errorLength = inputStream.readInt();
+        byte[] errorBytes = new byte[errorLength - 4];
+        inputStream.readFully(errorBytes);
+        String errorPayload = new String(errorBytes, StandardCharsets.UTF_8);
+        assertTrue(errorPayload.contains("FATAL"));
+        assertTrue(errorPayload.contains("08P01"));
+        assertTrue(errorPayload.contains("invalid length of copy data message: " + invalidLength));
+
+        assertEquals(-1, inputStream.read());
+      }
+    }
+
+    assertTrue(mockSpanner.getRequestsOfType(CommitRequest.class).isEmpty());
     waitForActiveConnectionHandlersToClose();
   }
 }

@@ -55,22 +55,22 @@ public class FloatParser extends Parser<Float> {
         String stringValue = new String(item);
         return parseFloat(stringValue);
       case BINARY:
-        if (item.length < 4) {
-          throw SpannerExceptionFactory.newSpannerException(
-              ErrorCode.INVALID_ARGUMENT, "Invalid length for float4: " + item.length);
-        }
-        return ByteConverter.float4(item, 0);
+        return toFloat(item);
       default:
         throw new IllegalArgumentException("Unsupported format: " + formatCode);
     }
   }
 
   public static float toFloat(@Nonnull byte[] data) {
-    if (data.length < 4) {
+    return toFloat(data, 0, data.length);
+  }
+
+  static float toFloat(@Nonnull byte[] data, int offset, int length) {
+    if (length < 4) {
       throw SpannerExceptionFactory.newSpannerException(
-          ErrorCode.INVALID_ARGUMENT, "Invalid length for float4: " + data.length);
+          ErrorCode.INVALID_ARGUMENT, "Invalid length for float4: " + length);
     }
-    return ByteConverter.float4(data, 0);
+    return ByteConverter.float4(data, offset);
   }
 
   @Override

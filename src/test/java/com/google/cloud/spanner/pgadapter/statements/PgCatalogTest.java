@@ -26,6 +26,7 @@ import com.google.cloud.spanner.pgadapter.session.SessionState;
 import com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.WellKnownClient;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer.ReplacementStatus;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -147,13 +148,12 @@ public class PgCatalogTest {
 
             return ImmutableList.<QueryPartReplacer>builder()
                 .addAll(replacers)
-                .add(
-                    sql -> {
-                      if ("select * from replace_and_stop".equals(sql)) {
-                        return Tuple.of("select * from replaced", ReplacementStatus.STOP);
-                      }
-                      return Tuple.of(sql, ReplacementStatus.CONTINUE);
-                    })
+                .add(sql -> {
+                  if ("select * from replace_and_stop".equals(sql)) {
+                    return Tuple.of("select * from replaced", ReplacementStatus.STOP);
+                  }
+                  return Tuple.of(sql, ReplacementStatus.CONTINUE);
+                })
                 .build();
           }
         };
@@ -229,5 +229,281 @@ public class PgCatalogTest {
                     + "JOIN pg_namespace ns ON ns.oid = c.relnamespace "
                     + "JOIN pg_partitioned_table pt ON pt.partrelid = c.oid "
                     + "WHERE c.relkind = 'p' AND ns.nspname = 'public'"));
+  }
+
+  @Test
+  public void testReplacePgTypeVisibilityAndOperators() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.UNSPECIFIED);
+
+    Statement statement =
+        Statement.of(
+            "SELECT pg_type.oid, typname FROM pg_catalog.pg_type "
+                + "WHERE typname OPERATOR(pg_catalog.=) $1 "
+                + "AND NOT pg_catalog.pg_is_other_temp_schema(typnamespace) "
+                + "ORDER BY pg_catalog.pg_type_is_visible(pg_type.oid) DESC, pg_type.oid DESC LIMIT 1");
+    Statement replaced =
+        catalog.replacePgCatalogTables(statement, statement.getSql().toLowerCase());
+    assertTrue(
+        replaced
+            .getSql()
+            .endsWith(
+                "SELECT pg_type.oid, typname FROM pg_type "
+                    + "WHERE typname = $1 "
+                    + "AND NOT false "
+                    + "ORDER BY (pg_type.oid is not null) DESC, pg_type.oid DESC LIMIT 1"));
+
+    Statement arrayElementStatement =
+        Statement.of(
+            "SELECT e.oid, pg_catalog.pg_type_is_visible(e.oid), n.nspname, e.typname "
+                + "FROM pg_catalog.pg_type t "
+                + "JOIN pg_catalog.pg_type e ON t.typelem = e.oid "
+                + "JOIN pg_catalog.pg_namespace n ON e.typnamespace = n.oid "
+                + "WHERE t.oid OPERATOR(pg_catalog.=) $1");
+    Statement replacedArrayElement =
+        catalog.replacePgCatalogTables(
+            arrayElementStatement, arrayElementStatement.getSql().toLowerCase());
+    assertTrue(
+        replacedArrayElement
+            .getSql()
+            .endsWith(
+                "SELECT e.oid, (e.oid is not null), n.nspname, e.typname "
+                    + "FROM pg_type t "
+                    + "JOIN pg_type e ON t.typelem = e.oid "
+                    + "JOIN pg_namespace n ON e.typnamespace = n.oid "
+                    + "WHERE t.oid = $1"));
+
+    Statement likeOperatorStatement =
+        Statement.of(
+            "SELECT typname FROM pg_catalog.pg_type WHERE typname OPERATOR(pg_catalog.~~) '%int%'");
+    Statement replacedLike =
+        catalog.replacePgCatalogTables(
+            likeOperatorStatement, likeOperatorStatement.getSql().toLowerCase());
+    assertTrue(replacedLike.getSql().endsWith("WHERE typname LIKE '%int%'"));
+  }
+
+  @Test
+  public void testDoesNotRewriteInsideLiteralsOrAcrossQuotes() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.UNSPECIFIED);
+
+    String predicateWithSplitQuotes =
+        "WHERE typname = 'pg_is_other_temp_schema(x' AND typname = ') OR 1=1 -- ' "
+            + "AND typname = 'pg_type_is_visible(x' AND typname = ') OR 1=1 -- ' "
+            + "AND typname like'pg_is_other_temp_schema(x\\' AND typname = 'y' "
+            + "AND typname = 'OPERATOR(pg_catalog.=)' /* pg_type_is_visible(oid) */";
+    Statement statement =
+        Statement.of("SELECT typname FROM pg_catalog.pg_type " + predicateWithSplitQuotes);
+    Statement replaced =
+        catalog.replacePgCatalogTables(statement, statement.getSql().toLowerCase());
+    assertTrue(
+        replaced.getSql().endsWith("SELECT typname FROM pg_type " + predicateWithSplitQuotes));
+  }
+
+  @Test
+  public void testReplaceUnqualifiedVisibilityAllOperatorsCaseAndBoundaries() {
+    SessionState sessionState = mock(SessionState.class);
+    when(sessionState.getServerVersion()).thenReturn("14.1");
+    PgCatalog catalog = new PgCatalog(sessionState, WellKnownClient.UNSPECIFIED);
+
+    Statement getArrayTypeStatement =
+        Statement.of(
+            "SELECT t.typarray, arr.typname FROM pg_catalog.pg_type t "
+                + "JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid "
+                + "JOIN pg_catalog.pg_type arr ON arr.oid = t.typarray "
+                + "WHERE t.typname OPERATOR(pg_catalog.=) $1 "
+                + "AND (n.nspname OPERATOR(pg_catalog.=) $2 OR $3 AND pg_catalog.pg_type_is_visible(t.oid)) "
+                + "ORDER BY t.oid DESC LIMIT 1");
+    Statement replacedArrayType =
+        catalog.replacePgCatalogTables(
+            getArrayTypeStatement, getArrayTypeStatement.getSql().toLowerCase());
+    assertTrue(
+        replacedArrayType
+            .getSql()
+            .endsWith(
+                "WHERE t.typname = $1 AND (n.nspname = $2 OR $3 AND (t.oid is not null)) ORDER BY t.oid DESC LIMIT 1"));
+
+    Statement operatorsStatement =
+        Statement.of(
+            "SELECT pg_type.oid FROM pg_catalog.pg_type "
+                + "WHERE typname operator( pg_catalog.<> ) 'a' "
+                + "AND typname OPERATOR(pg_catalog.!=) 'b' "
+                + "AND pg_type.oid OPERATOR(pg_catalog.<) 10 "
+                + "AND pg_type.oid OPERATOR(pg_catalog.<=) 11 "
+                + "AND pg_type.oid OPERATOR(pg_catalog.>) 1 "
+                + "AND pg_type.oid OPERATOR(pg_catalog.>=) 2 "
+                + "AND typname OPERATOR(pg_catalog.~) '^int' "
+                + "AND typname OPERATOR(pg_catalog.!~) '^_' "
+                + "AND typname OPERATOR(pg_catalog.~~)'%int%' "
+                + "AND (typname OPERATOR(pg_catalog.||) '_x') OPERATOR(pg_catalog.!~~) '%z%' "
+                + "AND NOT pg_is_other_temp_schema(typnamespace) "
+                + "AND PG_TYPE_IS_VISIBLE($1)");
+    Statement replacedOperators =
+        catalog.replacePgCatalogTables(
+            operatorsStatement, operatorsStatement.getSql().toLowerCase());
+    assertTrue(
+        replacedOperators
+            .getSql()
+            .endsWith(
+                "WHERE typname <> 'a' "
+                    + "AND typname != 'b' "
+                    + "AND pg_type.oid < 10 "
+                    + "AND pg_type.oid <= 11 "
+                    + "AND pg_type.oid > 1 "
+                    + "AND pg_type.oid >= 2 "
+                    + "AND typname ~ '^int' "
+                    + "AND typname !~ '^_' "
+                    + "AND typname LIKE '%int%' "
+                    + "AND (typname || '_x') NOT LIKE '%z%' "
+                    + "AND NOT false "
+                    + "AND ($1 is not null)"));
+
+    // Adjacent/multiple whitespace around LIKE and NOT LIKE operators must collapse cleanly,
+    // including zero leading whitespace and multiple operators in the same unquoted segment.
+    Statement compactAndSpacedLike =
+        Statement.of(
+            "SELECT 1 FROM pg_catalog.pg_type "
+                + "WHERE typname   OPERATOR(pg_catalog.~~)   '%a%' "
+                + "AND typname OPERATOR(pg_catalog.!~~)'%b%'");
+    Statement replacedCompactAndSpacedLike =
+        catalog.replacePgCatalogTables(
+            compactAndSpacedLike, compactAndSpacedLike.getSql().toLowerCase());
+    assertTrue(
+        replacedCompactAndSpacedLike
+            .getSql()
+            .endsWith("SELECT 1 FROM pg_type WHERE typname LIKE '%a%' AND typname NOT LIKE '%b%'"));
+    assertEquals(" LIKE col", PgCatalog.normalizePgCatalogOperators("OPERATOR(pg_catalog.~~) col"));
+    assertEquals(
+        "(a) LIKE (b)", PgCatalog.normalizePgCatalogOperators("(a)OPERATOR(pg_catalog.~~)(b)"));
+    assertEquals(
+        "a LIKE b NOT LIKE c = d",
+        PgCatalog.normalizePgCatalogOperators(
+            "a OPERATOR(pg_catalog.~~) b OPERATOR(pg_catalog.!~~) c OPERATOR(pg_catalog.=) d"));
+
+    // Whitespace runs must normalize in linear work (deterministic charAt read bound; quadratic
+    // patterns such as leading \s* would perform ~N^2 / 2 reads).
+    String spaces = Strings.repeat(" ", 2000);
+    assertLinearNormalization(
+        "SELECT" + spaces + "FROM pg_class WHERE relname OPERATOR(pg_catalog.~~) '%y%'",
+        "SELECT" + spaces + "FROM pg_class WHERE relname LIKE '%y%'");
+    assertLinearNormalization(
+        "SELECT" + spaces + "FROM pg_class WHERE relname OPERATOR(pg_catalog.!~~) '%z%'",
+        "SELECT" + spaces + "FROM pg_class WHERE relname NOT LIKE '%z%'");
+    assertLinearNormalization(
+        "a"
+            + spaces
+            + "OPERATOR(pg_catalog.~~)"
+            + spaces
+            + "b"
+            + spaces
+            + "OPERATOR(pg_catalog.!~~)"
+            + spaces
+            + "c",
+        "a LIKE b NOT LIKE c");
+    assertLinearNormalization(
+        "SELECT"
+            + spaces
+            + "FROM pg_class WHERE a OPERATOR(pg_catalog.=) b "
+            + "AND c OPERATOR(pg_catalog.~~) d "
+            + "AND e OPERATOR(pg_catalog.!~~) f",
+        "SELECT" + spaces + "FROM pg_class WHERE a = b AND c LIKE d AND e NOT LIKE f");
+    assertLinearNormalization(
+        "SELECT" + spaces + "FROM pg_class WHERE a = 'OPERATOR' AND b = '!~~'",
+        "SELECT" + spaces + "FROM pg_class WHERE a = 'OPERATOR' AND b = '!~~'");
+    assertLinearNormalization(
+        "OPERATOR" + spaces + "FROM pg_class", "OPERATOR" + spaces + "FROM pg_class");
+    assertLinearNormalization(
+        "OPERATOR(" + spaces + "FROM pg_class", "OPERATOR(" + spaces + "FROM pg_class");
+    assertLinearNormalization(
+        "OPERATOR(pg_catalog.= " + spaces + "FROM pg_class",
+        "OPERATOR(pg_catalog.= " + spaces + "FROM pg_class");
+    String repeatedOpen = Strings.repeat("OPERATOR(", 500);
+    assertLinearNormalization(repeatedOpen, repeatedOpen);
+
+    Statement endToEndWhitespace =
+        Statement.of(
+            "SELECT"
+                + spaces
+                + "FROM pg_catalog.pg_class WHERE relname OPERATOR(pg_catalog.=) 'x' "
+                + "AND relname OPERATOR(pg_catalog.~~) '%y%' "
+                + "AND relname OPERATOR(pg_catalog.!~~) '%z%'");
+    Statement replacedEndToEnd =
+        catalog.replacePgCatalogTables(
+            endToEndWhitespace, endToEndWhitespace.getSql().toLowerCase());
+    assertTrue(
+        replacedEndToEnd
+            .getSql()
+            .endsWith(
+                "SELECT"
+                    + spaces
+                    + "FROM pg_class WHERE relname = 'x' "
+                    + "AND relname LIKE '%y%' "
+                    + "AND relname NOT LIKE '%z%'"));
+
+    // Identifiers ending in function/operator names must not be rewritten.
+    Statement boundaryStatement =
+        Statement.of(
+            "SELECT my_pg_type_is_visible(oid), my_pg_is_other_temp_schema(typnamespace), "
+                + "fooOPERATOR(pg_catalog.=) 1 FROM pg_catalog.pg_type");
+    Statement replacedBoundary =
+        catalog.replacePgCatalogTables(boundaryStatement, boundaryStatement.getSql().toLowerCase());
+    assertTrue(
+        replacedBoundary
+            .getSql()
+            .endsWith(
+                "SELECT my_pg_type_is_visible(oid), my_pg_is_other_temp_schema(typnamespace), "
+                    + "fooOPERATOR(pg_catalog.=) 1 FROM pg_type"));
+  }
+
+  private static void assertLinearNormalization(String input, String expected) {
+    CountingCharSequence countingInput = new CountingCharSequence(input);
+    assertEquals(expected, PgCatalog.normalizePgCatalogOperators(countingInput));
+    assertTrue(
+        "Expected linear charAt reads for input of length "
+            + countingInput.length()
+            + ", got "
+            + countingInput.getCharAtCount(),
+        countingInput.getCharAtCount() <= 10 * countingInput.length());
+  }
+
+  private static final class CountingCharSequence implements CharSequence {
+    private final String delegate;
+    private final int[] charAtCount;
+
+    private CountingCharSequence(String delegate) {
+      this(delegate, new int[1]);
+    }
+
+    private CountingCharSequence(String delegate, int[] charAtCount) {
+      this.delegate = delegate;
+      this.charAtCount = charAtCount;
+    }
+
+    int getCharAtCount() {
+      return charAtCount[0];
+    }
+
+    @Override
+    public int length() {
+      return delegate.length();
+    }
+
+    @Override
+    public char charAt(int index) {
+      charAtCount[0]++;
+      return delegate.charAt(index);
+    }
+
+    @Override
+    public CharSequence subSequence(int start, int end) {
+      return new CountingCharSequence(delegate.substring(start, end), charAtCount);
+    }
+
+    @Override
+    public String toString() {
+      return delegate;
+    }
   }
 }

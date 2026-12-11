@@ -14,9 +14,12 @@
 
 package com.google.cloud.spanner.pgadapter.parsers;
 
+import com.google.cloud.spanner.ErrorCode;
 import com.google.cloud.spanner.ResultSet;
+import com.google.cloud.spanner.SpannerExceptionFactory;
 import com.google.cloud.spanner.Value;
 import com.google.common.collect.ImmutableMap;
+import javax.annotation.Nonnull;
 import org.postgresql.util.ByteConverter;
 
 /** Translate from wire protocol to int. */
@@ -44,10 +47,19 @@ class IntegerParser extends Parser<Integer> {
         return Math.toIntExact(
             LongParser.parseTextInteger(item, "int4", Integer.MIN_VALUE, Integer.MAX_VALUE));
       case BINARY:
-        return ByteConverter.int4(item, 0);
+        return toInteger(item, 0, item.length);
       default:
         throw new IllegalArgumentException("Unsupported format: " + formatCode);
     }
+  }
+
+  /** Converts the binary data slice to an integer. */
+  static int toInteger(@Nonnull byte[] data, int offset, int length) {
+    if (length < 4) {
+      throw SpannerExceptionFactory.newSpannerException(
+          ErrorCode.INVALID_ARGUMENT, "Invalid length for int4: " + length);
+    }
+    return ByteConverter.int4(data, offset);
   }
 
   @Override

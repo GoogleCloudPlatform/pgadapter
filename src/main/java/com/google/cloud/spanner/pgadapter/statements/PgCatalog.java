@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
 
@@ -132,6 +133,92 @@ public class PgCatalog {
               new TableOrIndexName(null, "pg_partitioned_table"))
           .build();
 
+  private static final Pattern PG_CATALOG_OPERATOR_OR_VISIBILITY_CHECK_PATTERN =
+      Pattern.compile(
+          "\\b(?:OPERATOR\\s*\\(\\s*pg_catalog\\.|(?:pg_catalog\\.)?(?:pg_type_is_visible|pg_is_other_temp_schema)\\s*\\()",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PG_TYPE_IS_VISIBLE_PATTERN =
+      Pattern.compile(
+          "\\b(?:pg_catalog\\.)?pg_type_is_visible\\s*\\(([^()'\";]+)\\)",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PG_IS_OTHER_TEMP_SCHEMA_PATTERN =
+      Pattern.compile(
+          "\\b(?:pg_catalog\\.)?pg_is_other_temp_schema\\s*\\([^()'\";]+\\)",
+          Pattern.CASE_INSENSITIVE);
+  private static final Pattern PG_CATALOG_OPERATOR_PATTERN =
+      Pattern.compile(
+          "\\bOPERATOR\\s*\\(\\s*pg_catalog\\.(=|<>|!=|<=|<|>=|>|!~~|!~|~~|~|\\|\\|)\\s*\\)",
+          Pattern.CASE_INSENSITIVE);
+
+  static String normalizePgCatalogOperators(CharSequence segment) {
+    Matcher matcher = PG_CATALOG_OPERATOR_PATTERN.matcher(segment);
+    if (!matcher.find()) {
+      return segment.toString();
+    }
+    StringBuilder result = new StringBuilder(segment.length());
+    int lastAppended = 0;
+    do {
+      String operator = matcher.group(1);
+      switch (operator) {
+        case "~~":
+          lastAppended =
+              appendKeywordOperator(
+                  segment, lastAppended, matcher.start(), matcher.end(), " LIKE ", result);
+          break;
+        case "!~~":
+          lastAppended =
+              appendKeywordOperator(
+                  segment, lastAppended, matcher.start(), matcher.end(), " NOT LIKE ", result);
+          break;
+        default:
+          result.append(segment, lastAppended, matcher.start());
+          result.append(operator);
+          lastAppended = matcher.end();
+          break;
+      }
+    } while (matcher.find());
+    result.append(segment, lastAppended, segment.length());
+    return result.toString();
+  }
+
+  private static int appendKeywordOperator(
+      CharSequence segment,
+      int lastAppended,
+      int matchStart,
+      int matchEnd,
+      String keyword,
+      StringBuilder result) {
+    int appendEnd = matchStart;
+    while (appendEnd > lastAppended && Character.isWhitespace(segment.charAt(appendEnd - 1))) {
+      appendEnd--;
+    }
+    result.append(segment, lastAppended, appendEnd);
+    result.append(keyword);
+    int nextPosition = matchEnd;
+    while (nextPosition < segment.length()
+        && Character.isWhitespace(segment.charAt(nextPosition))) {
+      nextPosition++;
+    }
+    return nextPosition;
+  }
+
+  private static Tuple<String, ReplacementStatus> replacePgCatalogFunctionsAndOperators(
+      String sql) {
+    if (!PG_CATALOG_OPERATOR_OR_VISIBILITY_CHECK_PATTERN.matcher(sql).find()) {
+      return Tuple.of(sql, ReplacementStatus.CONTINUE);
+    }
+    return Tuple.of(
+        SqlRewriter.replaceOutsideLiteralsAndComments(
+            sql,
+            segment -> {
+              String replaced =
+                  PG_TYPE_IS_VISIBLE_PATTERN.matcher(segment).replaceAll("($1 is not null)");
+              replaced = PG_IS_OTHER_TEMP_SCHEMA_PATTERN.matcher(replaced).replaceAll("false");
+              return normalizePgCatalogOperators(replaced);
+            }),
+        ReplacementStatus.CONTINUE);
+  }
+
   private static final ImmutableList<QueryPartReplacer> DEFAULT_FUNCTION_REPLACEMENTS =
       ImmutableList.of(
           RegexQueryPartReplacer.replace(
@@ -139,6 +226,7 @@ public class PgCatalog {
               Suppliers.ofInstance("true")),
           RegexQueryPartReplacer.replace(
               Pattern.compile("pg_table_is_visible\\s*\\(.+\\)"), Suppliers.ofInstance("true")),
+          PgCatalog::replacePgCatalogFunctionsAndOperators,
           RegexQueryPartReplacer.replace(
               Pattern.compile("=\\s*ANY\\s*\\(current_schemas\\(\\s*true\\s*\\)\\)"),
               Suppliers.ofInstance(" IN ('pg_catalog', 'public')")),

@@ -20,6 +20,7 @@ import com.google.cloud.Timestamp;
 import com.google.cloud.spanner.ErrorCode;
 import com.google.cloud.spanner.Interval;
 import com.google.cloud.spanner.ResultSet;
+import com.google.cloud.spanner.SpannerException;
 import com.google.cloud.spanner.SpannerExceptionFactory;
 import com.google.cloud.spanner.Type;
 import com.google.cloud.spanner.Type.Code;
@@ -30,9 +31,7 @@ import com.google.cloud.spanner.pgadapter.error.SQLState;
 import com.google.cloud.spanner.pgadapter.session.SessionState;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +43,7 @@ import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.postgresql.core.Oid;
+import org.postgresql.util.ByteConverter;
 
 /**
  * Translate wire protocol to array. Since arrays house any other specified types (including
@@ -92,7 +92,7 @@ public class ArrayParser extends Parser<List<?>> {
                   new String(item, StandardCharsets.UTF_8), elementOid, this.sessionState, false);
           break;
         case BINARY:
-          this.item = binaryArrayToList(item, false);
+          this.item = binaryArrayToList(item, elementOid, elementOid == Oid.INT8);
           break;
         default:
       }
@@ -171,61 +171,226 @@ public class ArrayParser extends Parser<List<?>> {
   /** Converts the given binary array value into a list of objects. */
   public static List<?> binaryArrayToList(
       @Nullable byte[] value, boolean convertToValidSpannerElements) {
+    return binaryArrayToList(value, Oid.UNSPECIFIED, convertToValidSpannerElements);
+  }
+
+  /**
+   * Converts the given binary array value into a list of objects, verifying that the element OID in
+   * the array header is compatible with {@code expectedElementType}.
+   */
+  public static List<?> binaryArrayToList(
+      @Nullable byte[] value, Type expectedElementType, boolean convertToValidSpannerElements) {
     if (value == null) {
       return null;
     }
-    try (DataInputStream dataStream = new DataInputStream(new ByteArrayInputStream(value))) {
-      int dimensions = dataStream.readInt();
-      // Null flag indicates whether there is at least one null element in the array. This is
-      // ignored by PGAdapter, as we check for null elements in the conversion function below.
-      dataStream.readInt();
-      int oid = dataStream.readInt();
-      if (dimensions == 0) {
-        if (dataStream.available() > 0) {
-          throw PGExceptionFactory.newPGException(
-              "Invalid array value", SQLState.InvalidParameterValue);
-        }
-        return new ArrayList<>();
-      }
-      if (dimensions != 1) {
-        throw PGExceptionFactory.newPGException(
-            "Only single-dimension arrays are supported", SQLState.InvalidParameterValue);
-      }
-      int size = dataStream.readInt();
-      // Lower bound indicates whether the lower bound of the array is 1 or 0. This is irrelevant
-      // for Cloud Spanner.
-      dataStream.readInt();
-      if (size < 0) {
-        throw PGExceptionFactory.newPGException(
-            "Invalid array value", SQLState.InvalidParameterValue);
-      }
-      if (size > dataStream.available() / 4) {
-        throw new EOFException();
-      }
-      ArrayList<Object> result = new ArrayList<>(size);
-      for (int i = 0; i < size; i++) {
-        int elementSize = dataStream.readInt();
-        if (elementSize == -1) {
-          result.add(null);
-        } else if (elementSize < -1) {
-          throw PGExceptionFactory.newPGException(
-              "Invalid array value", SQLState.InvalidParameterValue);
-        } else if (elementSize > dataStream.available()) {
-          throw new EOFException();
-        } else {
-          byte[] elementBuffer = new byte[elementSize];
-          dataStream.readFully(elementBuffer);
-          Object element = Parser.create(null, elementBuffer, oid, FormatCode.BINARY).item;
-          result.add(convertToValidSpannerElements ? toValidSpannerElement(element, oid) : element);
-        }
-      }
-      if (dataStream.available() > 0) {
+    int expectedElementOid;
+    try {
+      expectedElementOid = Parser.toOid(Preconditions.checkNotNull(expectedElementType));
+    } catch (PGException exception) {
+      throw PGExceptionFactory.newPGException(
+          "Unsupported array element type: " + expectedElementType, SQLState.InvalidParameterValue);
+    }
+    if (!isSupportedScalarElementOid(expectedElementOid)) {
+      throw PGExceptionFactory.newPGException(
+          "Unsupported array element type: " + expectedElementType, SQLState.InvalidParameterValue);
+    }
+    return binaryArrayToList(value, expectedElementOid, convertToValidSpannerElements);
+  }
+
+  /**
+   * Converts the given binary array value into a list of objects, verifying that the element OID in
+   * the array header is compatible with {@code expectedElementOid}.
+   */
+  public static List<?> binaryArrayToList(
+      @Nullable byte[] value, int expectedElementOid, boolean convertToValidSpannerElements) {
+    if (value == null) {
+      return null;
+    }
+    if (value.length < 12) {
+      throw invalidArrayEofException();
+    }
+    int dimensions = ByteConverter.int4(value, 0);
+    // Null flag at offset 4 indicates whether there is at least one null element in the array.
+    // This is ignored by PGAdapter, as we check for null elements in the conversion function below.
+    int oid = ByteConverter.int4(value, 8);
+    int offset = 12;
+    if (dimensions == 0) {
+      if (offset < value.length) {
         throw PGExceptionFactory.newPGException(
             "Invalid array value", SQLState.InvalidParameterValue);
       }
-      return result;
-    } catch (IOException exception) {
-      throw PGException.newBuilder("Invalid array value")
+      validateElementOid(oid, expectedElementOid, convertToValidSpannerElements);
+      return new ArrayList<>();
+    }
+    if (dimensions != 1) {
+      throw PGExceptionFactory.newPGException(
+          "Only single-dimension arrays are supported", SQLState.InvalidParameterValue);
+    }
+    validateElementOid(oid, expectedElementOid, convertToValidSpannerElements);
+    if (value.length - offset < 8) {
+      throw invalidArrayEofException();
+    }
+    int size = ByteConverter.int4(value, offset);
+    // Lower bound at offset + 4 indicates whether the lower bound of the array is 1 or 0. This is
+    // irrelevant for Cloud Spanner.
+    offset += 8;
+    if (size < 0) {
+      throw PGExceptionFactory.newPGException(
+          "Invalid array value", SQLState.InvalidParameterValue);
+    }
+    if (size > (value.length - offset) / 4) {
+      throw invalidArrayEofException();
+    }
+    ArrayList<Object> result = new ArrayList<>(size);
+    for (int index = 0; index < size; index++) {
+      if (value.length - offset < 4) {
+        throw invalidArrayEofException();
+      }
+      int elementSize = ByteConverter.int4(value, offset);
+      offset += 4;
+      if (elementSize == -1) {
+        result.add(null);
+      } else if (elementSize < -1) {
+        throw PGExceptionFactory.newPGException(
+            "Invalid array value", SQLState.InvalidParameterValue);
+      } else if (elementSize > value.length - offset) {
+        throw invalidArrayEofException();
+      } else {
+        Object element = parseBinaryElement(value, offset, elementSize, oid);
+        offset += elementSize;
+        result.add(convertToValidSpannerElements ? toValidSpannerElement(element, oid) : element);
+      }
+    }
+    if (offset < value.length) {
+      throw PGExceptionFactory.newPGException(
+          "Invalid array value", SQLState.InvalidParameterValue);
+    }
+    return result;
+  }
+
+  private static PGException invalidArrayEofException() {
+    return PGException.newBuilder("Invalid array value")
+        .setSQLState(SQLState.InvalidParameterValue)
+        .setCause(new EOFException())
+        .build();
+  }
+
+  private static void validateElementOid(
+      int oid, int expectedElementOid, boolean convertToValidSpannerElements) {
+    if (!isSupportedScalarElementOid(oid)) {
+      throw PGExceptionFactory.newPGException(
+          "Unsupported array element type: " + oid, SQLState.InvalidParameterValue);
+    }
+    if (expectedElementOid != Oid.UNSPECIFIED
+        && !isCompatibleElementOid(oid, expectedElementOid, convertToValidSpannerElements)) {
+      throw PGExceptionFactory.newPGException(
+          String.format(
+              "Array element OID %d does not match expected element OID %d",
+              oid, expectedElementOid),
+          SQLState.InvalidParameterValue);
+    }
+  }
+
+  private static boolean isSupportedScalarElementOid(int oid) {
+    switch (oid) {
+      case Oid.BOOL:
+      case Oid.BIT:
+      case Oid.BYTEA:
+      case Oid.DATE:
+      case Oid.FLOAT4:
+      case Oid.FLOAT8:
+      case Oid.INT2:
+      case Oid.INT4:
+      case Oid.INT8:
+      case Oid.OID:
+      case Oid.NUMERIC:
+      case Oid.TEXT:
+      case Oid.VARCHAR:
+      case Oid.UUID:
+      case Oid.TIMESTAMP:
+      case Oid.TIMESTAMPTZ:
+      case Oid.INTERVAL:
+      case Oid.JSONB:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private static boolean isCompatibleElementOid(
+      int oid, int expectedElementOid, boolean convertToValidSpannerElements) {
+    if (oid == expectedElementOid) {
+      return true;
+    }
+    switch (expectedElementOid) {
+      case Oid.BOOL:
+      case Oid.BIT:
+        return oid == Oid.BOOL || oid == Oid.BIT;
+      case Oid.INT8:
+        return oid == Oid.OID
+            || (convertToValidSpannerElements && (oid == Oid.INT2 || oid == Oid.INT4));
+      case Oid.OID:
+        return oid == Oid.INT8;
+      case Oid.TEXT:
+      case Oid.VARCHAR:
+        return oid == Oid.TEXT || oid == Oid.VARCHAR;
+      case Oid.TIMESTAMP:
+      case Oid.TIMESTAMPTZ:
+        return oid == Oid.TIMESTAMP || oid == Oid.TIMESTAMPTZ;
+      default:
+        return false;
+    }
+  }
+
+  private static Object parseBinaryElement(byte[] value, int offset, int length, int oid) {
+    try {
+      switch (oid) {
+        case Oid.BOOL:
+        case Oid.BIT:
+          return BooleanParser.toBoolean(value, offset, length);
+        case Oid.BYTEA:
+          return BinaryParser.toByteArray(value, offset, length);
+        case Oid.DATE:
+          return DateParser.toDate(value, offset, length);
+        case Oid.FLOAT4:
+          return FloatParser.toFloat(value, offset, length);
+        case Oid.FLOAT8:
+          return DoubleParser.toDouble(value, offset, length);
+        case Oid.INT2:
+          return ShortParser.toShort(value, offset, length);
+        case Oid.INT4:
+          return IntegerParser.toInteger(value, offset, length);
+        case Oid.INT8:
+        case Oid.OID:
+          return LongParser.toLong(value, offset, length);
+        case Oid.NUMERIC:
+          return NumericParser.toNumericString(value, offset, length);
+        case Oid.TEXT:
+        case Oid.VARCHAR:
+          return StringParser.toString(value, offset, length);
+        case Oid.UUID:
+          return UuidParser.verifyBinaryValue(value, offset, length);
+        case Oid.TIMESTAMP:
+        case Oid.TIMESTAMPTZ:
+          return TimestampParser.toTimestamp(value, offset, length);
+        case Oid.INTERVAL:
+          return IntervalParser.toInterval(value, offset, length);
+        case Oid.JSONB:
+          return JsonbParser.toString(value, offset, length);
+        default:
+          throw PGExceptionFactory.newPGException(
+              "Unsupported array element type: " + oid, SQLState.InvalidParameterValue);
+      }
+    } catch (SpannerException exception) {
+      if (exception.getErrorCode() == ErrorCode.INVALID_ARGUMENT) {
+        throw PGException.newBuilder(exception.getMessage())
+            .setSQLState(SQLState.InvalidParameterValue)
+            .setCause(exception)
+            .build();
+      }
+      throw exception;
+    } catch (IllegalArgumentException exception) {
+      throw PGException.newBuilder(exception.getMessage())
           .setSQLState(SQLState.InvalidParameterValue)
           .setCause(exception)
           .build();
@@ -429,7 +594,7 @@ public class ArrayParser extends Parser<List<?>> {
                   new String(item, StandardCharsets.UTF_8), elementOid, sessionState, false);
           break;
         case BINARY:
-          list = binaryArrayToList(item, false);
+          list = binaryArrayToList(item, elementOid, elementOid == Oid.INT8);
           break;
         default:
           throw new IllegalArgumentException("Unsupported format: " + formatCode);

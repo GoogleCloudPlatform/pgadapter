@@ -93,22 +93,20 @@ public class DataLoader implements AutoCloseable {
     int warehouseCount = tpccConfiguration.getWarehouses();
     totalRowCount += warehouseCount;
     ListenableFuture<Long> warehouseFuture =
-        loadDataExecutor.submit(
-            () -> {
-              long rowCount = loadTable(new WarehouseRowProducer(status, warehouseCount));
-              LOG.info("Loaded {} warehouse records", rowCount);
-              return rowCount;
-            });
+        loadDataExecutor.submit(() -> {
+          long rowCount = loadTable(new WarehouseRowProducer(status, warehouseCount));
+          LOG.info("Loaded {} warehouse records", rowCount);
+          return rowCount;
+        });
 
     int itemCount = tpccConfiguration.getItemCount();
     totalRowCount += itemCount;
     ListenableFuture<Long> itemFuture =
-        loadDataExecutor.submit(
-            () -> {
-              long rowCount = loadTable(new ItemRowProducer(status, itemCount));
-              LOG.info("Loaded {} item records", rowCount);
-              return rowCount;
-            });
+        loadDataExecutor.submit(() -> {
+          long rowCount = loadTable(new ItemRowProducer(status, itemCount));
+          LOG.info("Loaded {} item records", rowCount);
+          return rowCount;
+        });
 
     // Wait for warehouse insert to finish before continuing.
     warehouseFuture.get();
@@ -116,15 +114,14 @@ public class DataLoader implements AutoCloseable {
     for (int warehouse = 0; warehouse < warehouseCount; warehouse++) {
       long warehouseId = Long.reverse(warehouse);
       districtFutures.add(
-          loadDataExecutor.submit(
-              () -> {
-                long rowCount =
-                    loadTable(
-                        new DistrictRowProducer(
-                            status, warehouseId, tpccConfiguration.getDistrictsPerWarehouse()));
-                LOG.info("Loaded {} district records for warehouse {}", rowCount, warehouseId);
-                return rowCount;
-              }));
+          loadDataExecutor.submit(() -> {
+            long rowCount =
+                loadTable(
+                    new DistrictRowProducer(
+                        status, warehouseId, tpccConfiguration.getDistrictsPerWarehouse()));
+            LOG.info("Loaded {} district records for warehouse {}", rowCount, warehouseId);
+            return rowCount;
+          }));
       totalRowCount += tpccConfiguration.getDistrictsPerWarehouse();
     }
     // Wait for all districts and items to have been loaded before continuing with customers and
@@ -138,35 +135,32 @@ public class DataLoader implements AutoCloseable {
     for (int warehouse = 0; warehouse < warehouseCount; warehouse++) {
       long warehouseId = Long.reverse(warehouse);
       stockFutures.add(
-          loadDataExecutor.submit(
-              () -> {
-                long rowCount =
-                    loadTable(
-                        new StockRowProducer(
-                            status, warehouseId, tpccConfiguration.getItemCount()));
-                LOG.info("Loaded {} stock records for warehouse {}", rowCount, warehouseId);
-                return rowCount;
-              }));
+          loadDataExecutor.submit(() -> {
+            long rowCount =
+                loadTable(
+                    new StockRowProducer(status, warehouseId, tpccConfiguration.getItemCount()));
+            LOG.info("Loaded {} stock records for warehouse {}", rowCount, warehouseId);
+            return rowCount;
+          }));
       totalRowCount += tpccConfiguration.getItemCount();
       for (int district = 0; district < tpccConfiguration.getDistrictsPerWarehouse(); district++) {
         long districtId = Long.reverse(district);
         customerFutures.add(
-            loadDataExecutor.submit(
-                () -> {
-                  long rowCount =
-                      loadTable(
-                          new CustomerRowProducer(
-                              status,
-                              warehouseId,
-                              districtId,
-                              tpccConfiguration.getCustomersPerDistrict()));
-                  LOG.info(
-                      "Loaded {} customer records for warehouse {} and district {}",
-                      rowCount,
-                      warehouseId,
-                      districtId);
-                  return rowCount;
-                }));
+            loadDataExecutor.submit(() -> {
+              long rowCount =
+                  loadTable(
+                      new CustomerRowProducer(
+                          status,
+                          warehouseId,
+                          districtId,
+                          tpccConfiguration.getCustomersPerDistrict()));
+              LOG.info(
+                  "Loaded {} customer records for warehouse {} and district {}",
+                  rowCount,
+                  warehouseId,
+                  districtId);
+              return rowCount;
+            }));
         totalRowCount += tpccConfiguration.getCustomersPerDistrict();
       }
     }
@@ -182,42 +176,40 @@ public class DataLoader implements AutoCloseable {
       for (int district = 0; district < tpccConfiguration.getDistrictsPerWarehouse(); district++) {
         long districtId = Long.reverse(district);
         historyFutures.add(
-            loadDataExecutor.submit(
-                () -> {
-                  long rowCount =
-                      loadTable(
-                          new HistoryRowProducer(
-                              status,
-                              warehouseId,
-                              districtId,
-                              tpccConfiguration.getCustomersPerDistrict()));
-                  LOG.info(
-                      "Loaded {} history records for warehouse {} and district {}",
-                      rowCount,
-                      warehouseId,
-                      districtId);
-                  return rowCount;
-                }));
+            loadDataExecutor.submit(() -> {
+              long rowCount =
+                  loadTable(
+                      new HistoryRowProducer(
+                          status,
+                          warehouseId,
+                          districtId,
+                          tpccConfiguration.getCustomersPerDistrict()));
+              LOG.info(
+                  "Loaded {} history records for warehouse {} and district {}",
+                  rowCount,
+                  warehouseId,
+                  districtId);
+              return rowCount;
+            }));
         totalRowCount += tpccConfiguration.getCustomersPerDistrict();
 
         orderFutures.add(
-            loadDataExecutor.submit(
-                () -> {
-                  long rowCount =
-                      loadTable(
-                          new OrderRowProducer(
-                              status,
-                              warehouseId,
-                              districtId,
-                              tpccConfiguration.getCustomersPerDistrict(),
-                              tpccConfiguration.getCustomersPerDistrict()));
-                  LOG.info(
-                      "Loaded {} order records for warehouse {} and district {}",
-                      rowCount,
-                      warehouseId,
-                      districtId);
-                  return rowCount;
-                }));
+            loadDataExecutor.submit(() -> {
+              long rowCount =
+                  loadTable(
+                      new OrderRowProducer(
+                          status,
+                          warehouseId,
+                          districtId,
+                          tpccConfiguration.getCustomersPerDistrict(),
+                          tpccConfiguration.getCustomersPerDistrict()));
+              LOG.info(
+                  "Loaded {} order records for warehouse {} and district {}",
+                  rowCount,
+                  warehouseId,
+                  districtId);
+              return rowCount;
+            }));
         totalRowCount += tpccConfiguration.getCustomersPerDistrict();
       }
     }
@@ -234,42 +226,40 @@ public class DataLoader implements AutoCloseable {
       for (int district = 0; district < tpccConfiguration.getDistrictsPerWarehouse(); district++) {
         long districtId = Long.reverse(district);
         newOrderFutures.add(
-            loadDataExecutor.submit(
-                () -> {
-                  long rowCount =
-                      loadTable(
-                          new NewOrderRowProducer(
-                              status,
-                              warehouseId,
-                              districtId,
-                              tpccConfiguration.getCustomersPerDistrict()));
-                  LOG.info(
-                      "Loaded {} new_order records for warehouse {} and district {}",
-                      rowCount,
-                      warehouseId,
-                      districtId);
-                  return rowCount;
-                }));
+            loadDataExecutor.submit(() -> {
+              long rowCount =
+                  loadTable(
+                      new NewOrderRowProducer(
+                          status,
+                          warehouseId,
+                          districtId,
+                          tpccConfiguration.getCustomersPerDistrict()));
+              LOG.info(
+                  "Loaded {} new_order records for warehouse {} and district {}",
+                  rowCount,
+                  warehouseId,
+                  districtId);
+              return rowCount;
+            }));
         totalRowCount += tpccConfiguration.getCustomersPerDistrict() / 3;
 
         orderLineFutures.add(
-            loadDataExecutor.submit(
-                () -> {
-                  long rowCount =
-                      loadTable(
-                          new OrderLineRowProducer(
-                              status,
-                              warehouseId,
-                              districtId,
-                              tpccConfiguration.getItemCount(),
-                              tpccConfiguration.getCustomersPerDistrict()));
-                  LOG.info(
-                      "Loaded {} order_line records for warehouse {} and district {}",
-                      rowCount,
-                      warehouseId,
-                      districtId);
-                  return rowCount;
-                }));
+            loadDataExecutor.submit(() -> {
+              long rowCount =
+                  loadTable(
+                      new OrderLineRowProducer(
+                          status,
+                          warehouseId,
+                          districtId,
+                          tpccConfiguration.getItemCount(),
+                          tpccConfiguration.getCustomersPerDistrict()));
+              LOG.info(
+                  "Loaded {} order_line records for warehouse {} and district {}",
+                  rowCount,
+                  warehouseId,
+                  districtId);
+              return rowCount;
+            }));
         totalRowCount += tpccConfiguration.getCustomersPerDistrict();
       }
     }

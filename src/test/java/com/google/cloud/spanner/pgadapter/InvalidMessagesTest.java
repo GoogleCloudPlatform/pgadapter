@@ -17,8 +17,11 @@ package com.google.cloud.spanner.pgadapter;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
+import com.google.cloud.NoCredentials;
 import com.google.cloud.spanner.MockSpannerServiceImpl.StatementResult;
 import com.google.cloud.spanner.Statement;
+import com.google.cloud.spanner.pgadapter.metadata.OptionsMetadata;
+import com.google.cloud.spanner.pgadapter.metadata.TestOptionsMetadataBuilder;
 import com.google.cloud.spanner.pgadapter.wireprotocol.CancelMessage;
 import com.google.cloud.spanner.pgadapter.wireprotocol.GSSENCRequestMessage;
 import com.google.cloud.spanner.pgadapter.wireprotocol.SSLMessage;
@@ -716,11 +719,14 @@ public class InvalidMessagesTest extends AbstractMockServerTest {
                     .asRuntimeException()));
         String name = "my_statement";
 
+        byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+
         // Create a named prepared statement.
         // PARSE
         outputStream.writeByte('P');
-        outputStream.writeInt(4 + 1 + invalidSql.getBytes(StandardCharsets.UTF_8).length + 1 + 2);
-        outputStream.write(name.getBytes(StandardCharsets.UTF_8));
+        outputStream.writeInt(
+            4 + nameBytes.length + 1 + invalidSql.getBytes(StandardCharsets.UTF_8).length + 1 + 2);
+        outputStream.write(nameBytes);
         outputStream.writeByte(0); // String terminator for the named statement
         outputStream.write(invalidSql.getBytes(StandardCharsets.UTF_8));
         outputStream.writeByte(0);
@@ -746,9 +752,9 @@ public class InvalidMessagesTest extends AbstractMockServerTest {
         // BIND
         byte[] value = "value".getBytes(StandardCharsets.UTF_8);
         outputStream.writeByte('B');
-        outputStream.writeInt(4 + 1 + 1 + 2 + 2 + 2 + value.length + 1);
+        outputStream.writeInt(4 + 1 + nameBytes.length + 1 + 2 + 2 + 4 + value.length + 1 + 2);
         outputStream.writeByte(0); // Empty string terminator for the unnamed portal
-        outputStream.write(name.getBytes(StandardCharsets.UTF_8));
+        outputStream.write(nameBytes);
         outputStream.writeByte(0); // String terminator for the named statement.
         outputStream.writeShort(0); // Zero parameter format codes
         outputStream.writeShort(1); // One parameter value
@@ -1915,5 +1921,229 @@ public class InvalidMessagesTest extends AbstractMockServerTest {
         }
       }
     }
+  }
+
+  @Test(timeout = 30_000L)
+  public void testQueryMessageLengthTooLarge_terminatesConnection() throws IOException {
+    try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+      sendStartupAndAwaitReady(outputStream, inputStream);
+
+      // Send 5-byte QueryMessage header claiming ~2 GB length without sending any payload.
+      outputStream.writeByte('Q');
+      outputStream.writeInt(Integer.MAX_VALUE);
+      outputStream.flush();
+
+      assertFatalProtocolViolationAndEof(
+          inputStream, "invalid length of query message", "max_message_length", "100000000 bytes");
+    }
+  }
+
+  @Test(timeout = 30_000L)
+  public void testQueryMessageLengthTooSmall_terminatesConnection() throws IOException {
+    for (int invalidLength : new int[] {3, -1}) {
+      try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+          DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+          DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+        sendStartupAndAwaitReady(outputStream, inputStream);
+
+        outputStream.writeByte('Q');
+        outputStream.writeInt(invalidLength);
+        outputStream.flush();
+
+        assertFatalProtocolViolationAndEof(
+            inputStream, "invalid length of query message: " + invalidLength);
+      }
+    }
+  }
+
+  @Test(timeout = 30_000L)
+  public void testCustomMaxMessageLength_endToEnd() throws Exception {
+    TestOptionsMetadataBuilder builder = new TestOptionsMetadataBuilder();
+    builder
+        .setProject("p")
+        .setInstance("i")
+        .setDatabase("d")
+        .setCredentials(NoCredentials.getInstance())
+        .setEnableEndToEndTracing(true)
+        .setMaxMessageLength(32)
+        .setPort(0);
+    builder.setUsePlainText();
+    builder.setEndpoint(String.format("localhost:%d", spannerServer.getPort()));
+    OptionsMetadata customOptions = builder.build();
+    ProxyServer customServer = new ProxyServer(customOptions, OpenTelemetry.noop());
+    customServer.startServer();
+    try {
+      try (Socket socket = new Socket("localhost", customServer.getLocalPort());
+          DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+          DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+        // Normal StartupMessage (>32 bytes) succeeds because StartupMessage uses
+        // MAX_STARTUP_PACKET_LENGTH rather than max_message_length.
+        sendStartupWithParamsAndAwaitReady(outputStream, inputStream);
+
+        // Query within custom 32-byte limit (4 + 9 = 13 bytes) succeeds cleanly without
+        // ErrorResponse.
+        byte[] select1 = "SELECT 1\0".getBytes(StandardCharsets.UTF_8);
+        outputStream.writeByte('Q');
+        outputStream.writeInt(4 + select1.length);
+        outputStream.write(select1);
+        outputStream.flush();
+        assertTrue(drainUntilReadyExpectNoError(inputStream));
+
+        // Query claiming 33 bytes exceeds custom 32-byte limit and terminates immediately.
+        outputStream.writeByte('Q');
+        outputStream.writeInt(33);
+        outputStream.flush();
+
+        assertFatalProtocolViolationAndEof(
+            inputStream, "invalid length of query message: 33", "32 bytes", "max_message_length");
+      }
+    } finally {
+      customServer.stopServer();
+    }
+  }
+
+  @Test(timeout = 30_000L)
+  public void testBindOversizedParameterLength_terminatesConnection() throws IOException {
+    try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+      sendStartupAndAwaitReady(outputStream, inputStream);
+
+      // Send a tiny Bind frame declaring a 2 GB parameter length.
+      outputStream.writeByte('B');
+      outputStream.writeInt(16);
+      outputStream.writeByte(0);
+      outputStream.writeByte(0);
+      outputStream.writeShort(0);
+      outputStream.writeShort(1);
+      outputStream.writeInt(Integer.MAX_VALUE);
+      outputStream.flush();
+
+      assertFatalProtocolViolationAndEof(inputStream, "parameter length");
+    }
+  }
+
+  @Test(timeout = 30_000L)
+  public void testFunctionCallOversizedArgumentLength_terminatesConnection() throws IOException {
+    try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+      sendStartupAndAwaitReady(outputStream, inputStream);
+
+      // Send a tiny FunctionCall frame declaring a 2 GB argument length.
+      outputStream.writeByte('F');
+      outputStream.writeInt(18);
+      outputStream.writeInt(1);
+      outputStream.writeShort(0);
+      outputStream.writeShort(1);
+      outputStream.writeInt(Integer.MAX_VALUE);
+      outputStream.flush();
+
+      assertFatalProtocolViolationAndEof(inputStream, "parameter length");
+    }
+  }
+
+  @Test(timeout = 30_000L)
+  public void testParseInvalidParameterCount_terminatesConnection() throws IOException {
+    try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+      sendStartupAndAwaitReady(outputStream, inputStream);
+
+      // Send a minimal Parse frame claiming 5 parameter OIDs without space for them.
+      outputStream.writeByte('P');
+      outputStream.writeInt(8);
+      outputStream.writeByte(0);
+      outputStream.writeByte(0);
+      outputStream.writeShort(5);
+      outputStream.flush();
+
+      assertFatalProtocolViolationAndEof(inputStream, "number of parameters");
+    }
+  }
+
+  @Test(timeout = 30_000L)
+  public void testBindTruncatedLargeParameter_closesWithoutPreallocating() throws IOException {
+    try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+      sendStartupAndAwaitReady(outputStream, inputStream);
+
+      // Declare a valid 50 MB Bind frame with a 49,999,984-byte parameter, send only a few payload
+      // bytes, and close the write side without OOM or pinning 50 MB.
+      outputStream.writeByte('B');
+      outputStream.writeInt(50_000_000);
+      outputStream.writeByte(0);
+      outputStream.writeByte(0);
+      outputStream.writeShort(0);
+      outputStream.writeShort(1);
+      outputStream.writeInt(49_999_984);
+      outputStream.write(new byte[64]);
+      outputStream.flush();
+      socket.shutdownOutput();
+
+      assertEquals(-1, inputStream.read());
+    }
+  }
+
+  private static void sendStartupAndAwaitReady(
+      DataOutputStream outputStream, DataInputStream inputStream) throws IOException {
+    outputStream.writeInt(17);
+    outputStream.writeInt(StartupMessage.PROTOCOL_VERSION_3_0_IDENTIFIER);
+    outputStream.writeBytes("user");
+    outputStream.writeByte(0);
+    outputStream.writeBytes("foo");
+    outputStream.writeByte(0);
+    outputStream.flush();
+    drainUntilReadyExpectNoError(inputStream);
+  }
+
+  private static void sendStartupWithParamsAndAwaitReady(
+      DataOutputStream outputStream, DataInputStream inputStream) throws IOException {
+    String params =
+        "user\0foo\0database\0d\0client_encoding\0UTF8\0application_name\0pgadapter-test\0\0";
+    byte[] paramBytes = params.getBytes(StandardCharsets.UTF_8);
+    outputStream.writeInt(8 + paramBytes.length);
+    outputStream.writeInt(StartupMessage.PROTOCOL_VERSION_3_0_IDENTIFIER);
+    outputStream.write(paramBytes);
+    outputStream.flush();
+    drainUntilReadyExpectNoError(inputStream);
+  }
+
+  private static boolean drainUntilReadyExpectNoError(DataInputStream inputStream)
+      throws IOException {
+    boolean sawCommandComplete = false;
+    while (true) {
+      byte message = inputStream.readByte();
+      int length = inputStream.readInt();
+      inputStream.readFully(new byte[length - 4]);
+      if (message == 'E') {
+        throw new AssertionError("Unexpected ErrorResponse from server");
+      }
+      if (message == 'C') {
+        sawCommandComplete = true;
+      }
+      if (message == 'Z') {
+        return sawCommandComplete;
+      }
+    }
+  }
+
+  private static void assertFatalProtocolViolationAndEof(
+      DataInputStream inputStream, String... expectedSubstrings) throws IOException {
+    assertEquals('E', inputStream.readByte());
+    int length = inputStream.readInt();
+    byte[] errorBytes = new byte[length - 4];
+    inputStream.readFully(errorBytes);
+    String errorPayload = new String(errorBytes, StandardCharsets.UTF_8);
+    assertTrue(errorPayload.contains("FATAL"));
+    assertTrue(errorPayload.contains("08P01"));
+    for (String expected : expectedSubstrings) {
+      assertTrue(errorPayload.contains(expected));
+    }
+    // Connection must be terminated immediately (no ReadyForQuery, EOF next).
+    assertEquals(-1, inputStream.read());
   }
 }

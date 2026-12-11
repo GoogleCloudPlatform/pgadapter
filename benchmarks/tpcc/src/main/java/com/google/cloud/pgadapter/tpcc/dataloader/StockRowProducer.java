@@ -21,24 +21,24 @@ class StockRowProducer extends AbstractRowProducer {
   private static final String TABLE = "stock";
   private static final String COLUMNS =
       """
-    s_i_id,
-    w_id,
-    s_quantity,
-    s_dist_01,
-    s_dist_02,
-    s_dist_03,
-    s_dist_04,
-    s_dist_05,
-    s_dist_06,
-    s_dist_07,
-    s_dist_08,
-    s_dist_09,
-    s_dist_10,
-    s_ytd,
-    s_order_cnt,
-    s_remote_cnt,
-    s_data
-    """;
+      s_i_id,
+      w_id,
+      s_quantity,
+      s_dist_01,
+      s_dist_02,
+      s_dist_03,
+      s_dist_04,
+      s_dist_05,
+      s_dist_06,
+      s_dist_07,
+      s_dist_08,
+      s_dist_09,
+      s_dist_10,
+      s_ytd,
+      s_order_cnt,
+      s_remote_cnt,
+      s_data
+      """;
 
   StockRowProducer(DataLoadStatus status, long warehouseId, long rowCount) {
     super(TABLE, COLUMNS, rowCount, status::incStock);

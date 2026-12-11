@@ -29,6 +29,9 @@ jobs:
       - name: Run Spring Data JPA Sample tests
         working-directory: ./samples/java/spring-data-jpa
         run: mvn test -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+      - name: Run Cloud Run Java Sample tests
+        working-directory: ./samples/java/cloud-run
+        run: mvn test -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
   go-samples:
     runs-on: ubuntu-26.04-arm
     steps:
@@ -53,7 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14'
+          python-version: '3.15'
       - run: python --version
       - name: Install pip
         run: python -m pip install --upgrade pip
@@ -72,16 +75,23 @@ jobs:
         run: |
           pip install -r requirements.txt
           python sample.py
+      # TODO: Update connectorx to Python 3.15 once connectorx publishes Python 3.15 wheels.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - run: python --version
+      - name: Install pip (Python 3.14)
+        run: python -m pip install --upgrade pip
       - name: Run connectorx sample tests
         working-directory: ./samples/python/connectorx
         run: |
-          pip install -r requirements.txt
+          python -m pip install -r requirements.txt
           python connectorx_sample.py
   nodejs-samples:
     runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
       - run: node --version
@@ -127,9 +137,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ruby/setup-ruby@20eb24b0d509e2b9ed9b6d42ddfeb992915e0564 # v1.341.0
+      - uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
         with:
-          ruby-version: '4.0.9'
+          ruby-version: '4.0.10'
           bundler-cache: true
       - run: ruby --version
       - name: Run Ruby on Rails ActiveRecord Sample tests
@@ -154,10 +164,7 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.3'
-          tools: composer
       - run: php --version
       - name: Run PDO Sample tests
         working-directory: ./samples/php/pdo
-        run: |
-          composer install
-          php pdo_sample.php
+        run: php pdo_sample.php

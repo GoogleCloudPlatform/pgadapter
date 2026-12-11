@@ -232,10 +232,9 @@ public class BenchmarkApplication implements CommandLineRunner {
                 // Configure the cloud project id.
                 .setProjectId(spannerConfiguration.getProject())
                 .build());
-    openTelemetryBuilder.addMeterProviderCustomizer(
-        (sdkMeterProviderBuilder, configProperties) ->
-            sdkMeterProviderBuilder.registerMetricReader(
-                PeriodicMetricReader.builder(cloudMonitoringExporter).build()));
+    openTelemetryBuilder.addMeterProviderCustomizer((sdkMeterProviderBuilder, configProperties) ->
+        sdkMeterProviderBuilder.registerMetricReader(
+            PeriodicMetricReader.builder(cloudMonitoringExporter).build()));
 
     OpenTelemetry openTelemetry = openTelemetryBuilder.build().getOpenTelemetrySdk();
     GlobalOpenTelemetry.set(openTelemetry);

@@ -44,6 +44,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
@@ -64,7 +65,10 @@ import org.junit.runners.Parameterized.Parameter;
 import org.junit.runners.Parameterized.Parameters;
 import org.postgresql.PGConnection;
 import org.postgresql.copy.CopyManager;
+import org.postgresql.core.BaseConnection;
 import org.postgresql.core.Oid;
+import org.postgresql.core.TypeInfo;
+import org.postgresql.util.PGInterval;
 import org.postgresql.util.PGobject;
 import org.postgresql.util.PSQLException;
 
@@ -1250,6 +1254,73 @@ public class ITJdbcTest implements IntegrationTest {
         statement.setObject(3, uuid);
         assertEquals(1, statement.executeUpdate());
       }
+    }
+  }
+
+  @Test
+  public void testTypeInfo() throws SQLException {
+    try (Connection connection = DriverManager.getConnection(getConnectionUrl())) {
+      BaseConnection baseConnection = connection.unwrap(BaseConnection.class);
+      TypeInfo typeInfo = baseConnection.getTypeInfo();
+
+      assertEquals(Oid.INTERVAL, typeInfo.getPGType("interval"));
+      assertEquals(Oid.INTERVAL, typeInfo.getPGType("pg_catalog.interval"));
+      assertEquals(Types.OTHER, typeInfo.getSQLType(Oid.INTERVAL));
+      assertEquals(Oid.INTERVAL_ARRAY, typeInfo.getPGArrayType("interval"));
+      assertEquals(Oid.INTERVAL_ARRAY, typeInfo.getPGArrayType("pg_catalog.interval"));
+
+      assertEquals(Oid.JSONB, typeInfo.getPGType("jsonb"));
+      assertEquals(Oid.JSONB, typeInfo.getPGType("pg_catalog.jsonb"));
+      assertEquals(Types.OTHER, typeInfo.getSQLType(Oid.JSONB));
+      assertEquals(Oid.JSONB_ARRAY, typeInfo.getPGArrayType("jsonb"));
+      assertEquals(Oid.JSONB_ARRAY, typeInfo.getPGArrayType("pg_catalog.jsonb"));
+
+      // getPGType(int), getPGArrayElement(int), and getArrayDelimiter(int) bind an int parameter,
+      // which pgjdbc renders as ('<oid>'::int4) in simple query mode. Spanner does not support
+      // casting to int4.
+      if ("extended".equals(preferQueryMode)) {
+        assertEquals("interval", typeInfo.getPGType(Oid.INTERVAL));
+        assertEquals(Oid.INTERVAL, typeInfo.getPGArrayElement(Oid.INTERVAL_ARRAY));
+        assertEquals(',', typeInfo.getArrayDelimiter(Oid.INTERVAL_ARRAY));
+        assertEquals("jsonb", typeInfo.getPGType(Oid.JSONB));
+        assertEquals(Oid.JSONB, typeInfo.getPGArrayElement(Oid.JSONB_ARRAY));
+        assertEquals(',', typeInfo.getArrayDelimiter(Oid.JSONB_ARRAY));
+      }
+    }
+  }
+
+  @Test
+  public void testPGInterval() throws SQLException {
+    try (Connection connection = DriverManager.getConnection(getConnectionUrl());
+        PreparedStatement statement = connection.prepareStatement("select ?::interval")) {
+      PGInterval interval = new PGInterval(1, 2, 3, 4, 5, 6.5);
+      PGInterval expected = new PGInterval(0, 14, 3, 4, 5, 6.5);
+      statement.setObject(1, interval);
+      try (ResultSet resultSet = statement.executeQuery()) {
+        assertTrue(resultSet.next());
+        assertEquals(expected, resultSet.getObject(1));
+        assertFalse(resultSet.next());
+      }
+    }
+  }
+
+  @Test
+  public void testResultSetMetaData() throws SQLException {
+    try (Connection connection = DriverManager.getConnection(getConnectionUrl());
+        Statement statement = connection.createStatement();
+        ResultSet resultSet =
+            statement.executeQuery("select col_bigint, col_varchar from all_types limit 1")) {
+      ResultSetMetaData metaData = resultSet.getMetaData();
+      assertEquals(2, metaData.getColumnCount());
+      assertEquals("col_bigint", metaData.getColumnName(1));
+      assertEquals("int8", metaData.getColumnTypeName(1));
+      assertEquals(Types.BIGINT, metaData.getColumnType(1));
+      assertEquals("col_varchar", metaData.getColumnName(2));
+      assertEquals("varchar", metaData.getColumnTypeName(2));
+      assertEquals(Types.VARCHAR, metaData.getColumnType(2));
+      assertEquals("", metaData.getTableName(1));
+      assertEquals(ResultSetMetaData.columnNullableUnknown, metaData.isNullable(1));
+      assertFalse(metaData.isAutoIncrement(1));
     }
   }
 

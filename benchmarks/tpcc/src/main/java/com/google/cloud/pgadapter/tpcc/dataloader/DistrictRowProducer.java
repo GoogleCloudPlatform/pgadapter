@@ -31,7 +31,8 @@ class DistrictRowProducer extends AbstractRowProducer {
       d_zip,
       d_tax,
       d_ytd,
-      d_next_o_id""";
+      d_next_o_id\
+      """;
 
   DistrictRowProducer(DataLoadStatus status, long warehouseId, long rowCount) {
     super(TABLE, COLUMNS, rowCount, status::incDistrict);
