@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.57.1](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.57.0...v0.57.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* avoid unbounded ArrayList pre-allocation in ArrayLiteralParser ([#5278](https://github.com/GoogleCloudPlatform/pgadapter/issues/5278)) ([d4ff607](https://github.com/GoogleCloudPlatform/pgadapter/commit/d4ff607a5ad8b9b8f7df1efe3aa6b81e0dafe084))
+* bind Go wrapper Docker port to loopback (127.0.0.1) ([#5275](https://github.com/GoogleCloudPlatform/pgadapter/issues/5275)) ([6911e58](https://github.com/GoogleCloudPlatform/pgadapter/commit/6911e58dc8ec34244d93f792d9bdbbf7fa59bd94))
+* **deps:** update cloud-spanner-emulator base image to 1.5.60 ([#5294](https://github.com/GoogleCloudPlatform/pgadapter/issues/5294)) ([acd0f93](https://github.com/GoogleCloudPlatform/pgadapter/commit/acd0f933a514e3fd61fffe335dd0b1e608062eac))
+* **deps:** update eclipse-temurin:25-jre-noble base image digest ([#5280](https://github.com/GoogleCloudPlatform/pgadapter/issues/5280)) ([9986760](https://github.com/GoogleCloudPlatform/pgadapter/commit/99867600ed55516615619ffe1c0d19d7e4a0cbbf))
+* **deps:** update gcr.io/distroless/java25-debian13:nonroot base image digest ([#5283](https://github.com/GoogleCloudPlatform/pgadapter/issues/5283)) ([f89832c](https://github.com/GoogleCloudPlatform/pgadapter/commit/f89832ca125998df42345863c330f65826dfd1c4))
+* **deps:** update maven base image digest in Dockerfiles ([#5273](https://github.com/GoogleCloudPlatform/pgadapter/issues/5273)) ([25b49cb](https://github.com/GoogleCloudPlatform/pgadapter/commit/25b49cb95463f2c6ee0c603b76106d12984d5e43))
+
+
+### Dependencies
+
+* pin Spanner emulator image to 1.5.59 with digest ([#5279](https://github.com/GoogleCloudPlatform/pgadapter/issues/5279)) ([ae5fb80](https://github.com/GoogleCloudPlatform/pgadapter/commit/ae5fb8065e2f900a23145359991e6b271eb0dd7c))
+* update dependency org.postgresql:postgresql to v42.7.15 ([#5255](https://github.com/GoogleCloudPlatform/pgadapter/issues/5255)) ([9b4f14e](https://github.com/GoogleCloudPlatform/pgadapter/commit/9b4f14e7bafe7545cc1ee579cb01f02c8cbe66ca))
+
 ## [0.57.0](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.56.4...v0.57.0) (2026-12-02)
 
 
