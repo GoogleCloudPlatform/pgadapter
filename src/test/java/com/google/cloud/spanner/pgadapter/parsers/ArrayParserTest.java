@@ -567,6 +567,46 @@ public class ArrayParserTest {
   }
 
   @Test
+  public void testStringArrayToList_oversizedDimensionHeader() {
+    SessionState sessionState = mock(SessionState.class);
+    PGException intArrayException =
+        assertThrows(
+            PGException.class,
+            () ->
+                ArrayParser.stringArrayToList("[1:400000000]={1}", Oid.INT8, sessionState, false));
+    assertEquals(SQLState.InvalidParameterValue, intArrayException.getSQLState());
+    assertEquals(
+        "Specified array dimensions do not match array contents: [1:400000000]={1}",
+        intArrayException.getMessage());
+
+    PGException textArrayException =
+        assertThrows(
+            PGException.class,
+            () ->
+                ArrayParser.stringArrayToList("[1:2147483647]={1}", Oid.TEXT, sessionState, true));
+    assertEquals(SQLState.InvalidParameterValue, textArrayException.getSQLState());
+    assertEquals(
+        "Specified array dimensions do not match array contents: [1:2147483647]={1}",
+        textArrayException.getMessage());
+
+    PGException bindException =
+        assertThrows(
+            PGException.class,
+            () ->
+                ArrayParser.bind(
+                    ImmutableMap.builder(),
+                    "p1",
+                    "[1:400000000]={1}".getBytes(StandardCharsets.UTF_8),
+                    Oid.INT8_ARRAY,
+                    FormatCode.TEXT,
+                    sessionState));
+    assertEquals(SQLState.InvalidParameterValue, bindException.getSQLState());
+    assertEquals(
+        "Specified array dimensions do not match array contents: [1:400000000]={1}",
+        bindException.getMessage());
+  }
+
+  @Test
   public void testBindIntervalArray() {
     ImmutableMap.Builder<String, Value> builder = ImmutableMap.builder();
     Interval interval = Interval.parseFromString("P1Y2M3DT4H5M6S");
