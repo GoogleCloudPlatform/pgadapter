@@ -205,6 +205,56 @@ public class ArrayLiteralParserTest {
   }
 
   @Test
+  public void testOversizedDimensionHeadersDoNotPreallocate() {
+    String[] mismatchCases =
+        new String[] {
+          "[1:400000000]={1}",
+          "[400000000]={1}",
+          "[1:2147483647]={1}",
+          "[2147483647]={1}",
+          "[-1000000000:1000000000]={1}",
+          "[1:400000000]={}",
+        };
+    for (String expression : mismatchCases) {
+      PGException exception =
+          assertThrows(PGException.class, () -> ArrayLiteralParser.readArrayLiteral(expression));
+      assertEquals(SQLState.InvalidParameterValue, exception.getSQLState());
+      assertEquals(
+          "Specified array dimensions do not match array contents: " + expression,
+          exception.getMessage());
+    }
+
+    PGException unclosedException =
+        assertThrows(
+            PGException.class, () -> ArrayLiteralParser.readArrayLiteral("[1:400000000]={1"));
+    assertEquals(SQLState.InvalidParameterValue, unclosedException.getSQLState());
+    assertEquals(
+        "Missing '}' at end of array value: [1:400000000]={1", unclosedException.getMessage());
+
+    PGException emptyUnclosedException =
+        assertThrows(
+            PGException.class, () -> ArrayLiteralParser.readArrayLiteral("[1:400000000]={"));
+    assertEquals(SQLState.InvalidParameterValue, emptyUnclosedException.getSQLState());
+    assertEquals(
+        "Missing '}' at end of array value: [1:400000000]={", emptyUnclosedException.getMessage());
+
+    PGException multidimensionalException =
+        assertThrows(
+            PGException.class, () -> ArrayLiteralParser.readArrayLiteral("[1:400000000]={{1}}"));
+    assertEquals(SQLState.InvalidParameterValue, multidimensionalException.getSQLState());
+    assertEquals(
+        "Multidimensional arrays are not supported: [1:400000000]={{1}}",
+        multidimensionalException.getMessage());
+
+    for (String overflowCase : new String[] {"[1:2147483648]={1}", "[2147483648]={1}"}) {
+      PGException overflowException =
+          assertThrows(PGException.class, () -> ArrayLiteralParser.readArrayLiteral(overflowCase));
+      assertEquals(SQLState.InvalidParameterValue, overflowException.getSQLState());
+      assertEquals("Invalid array dimensions: " + overflowCase, overflowException.getMessage());
+    }
+  }
+
+  @Test
   public void testAdditionalFeatures() {
     assertEquals(
         Arrays.asList("1 year", null), ArrayLiteralParser.readArrayLiteral("{1 year, NULL}"));
