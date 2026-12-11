@@ -17,7 +17,9 @@ package com.google.cloud.spanner.pgadapter.utils;
 import static com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.DEFAULT_LOCAL_STATEMENTS;
 import static com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.EMPTY_LOCAL_STATEMENTS;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -33,11 +35,13 @@ import com.google.cloud.spanner.pgadapter.statements.local.ListDatabasesStatemen
 import com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.WellKnownClient;
 import com.google.cloud.spanner.pgadapter.wireoutput.NoticeResponse;
 import com.google.cloud.spanner.pgadapter.wireprotocol.ParseMessage;
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -482,6 +486,136 @@ public class ClientAutoDetectorTest {
       assertThrows(IllegalStateException.class, () -> ClientAutoDetector.detectClient(foo));
     } finally {
       WellKnownClient.DEFAULT_UNSPECIFIED.set(true);
+    }
+  }
+
+  @Test
+  public void testPrisma() {
+    assertSame(
+        WellKnownClient.PRISMA.getDdlReplacements(), WellKnownClient.PRISMA.getDdlReplacements());
+    assertSame(
+        WellKnownClient.PRISMA.getQueryPartReplacements(),
+        WellKnownClient.PRISMA.getQueryPartReplacements());
+
+    QueryPartReplacer tableNameReplacer = WellKnownClient.PRISMA.getQueryPartReplacements().get(0);
+    assertEquals(
+        "SELECT replace(tbl.relname, 'prisma_migrations', '_prisma_migrations') AS table_name FROM pg_class",
+        tableNameReplacer.replace("SELECT   tbl.relname   AS   table_name FROM pg_class").x());
+    String largeSpaces = Strings.repeat(" ", 50000);
+    String pathologicalQuery =
+        "SELECT" + largeSpaces + "tbl.relname" + largeSpaces + "AS" + largeSpaces;
+    assertEquals(pathologicalQuery, tableNameReplacer.replace(pathologicalQuery).x());
+
+    // Deterministically verify linear character-read complexity across all PRISMA DDL and query
+    // patterns without relying on wall-clock timing (e.g., cubic CONSTRAINT\s+.*\s+PRIMARY KEY
+    // would perform ~N^3 / 6 reads, and quadratic leading \s+ or greedy .* would perform ~N^2 / 2).
+    String spaces = Strings.repeat(" ", 2000);
+    String[] pathologicalDdlInputs =
+        new String[] {
+          "CREATE TABLE t (CONSTRAINT" + spaces,
+          "CREATE TABLE t (CONSTRAINT" + spaces + "PRIMARY KEY",
+          "CREATE TABLE t (CONSTRAINT \"unclosed" + spaces + "PRIMARY",
+          "CREATE TABLE t (CONSTRAINT \"" + Strings.repeat("\"", 2000),
+          "CREATE TABLE t (" + Strings.repeat("CONSTRAINT ", 500) + ")",
+          "CREATE TABLE t (" + Strings.repeat("CONSTRAINT \" ", 500) + ")",
+          "CREATE TABLE t (CONSTRAINT \"" + Strings.repeat(" CONSTRAINT \"\"", 500) + ")",
+          "CREATE TABLE t (" + Strings.repeat("CONSTRAINT \"\"\"a ", 500) + ")",
+          "CREATE TABLE t (" + spaces + ")",
+          "CREATE TABLE t (" + Strings.repeat("TIMESTAMPTZ(", 500),
+          "CREATE TABLE t (TIMESTAMPTZ(" + spaces,
+          "CREATE TABLE t (" + Strings.repeat("NUMERIC(", 500),
+          "CREATE TABLE t (NUMERIC(" + spaces,
+          "CREATE TABLE t (NUMERIC(10" + spaces,
+          "CREATE TABLE t (NUMERIC(10," + spaces,
+          "CREATE TABLE t (" + Strings.repeat("DECIMAL(", 500),
+          "CREATE TABLE t (DECIMAL(" + spaces,
+          "CREATE TABLE t (ON" + spaces + "DELETE" + spaces,
+          "CREATE TABLE t (ON" + spaces + "UPDATE" + spaces
+        };
+    for (QueryPartReplacer replacer : WellKnownClient.PRISMA.getDdlReplacements()) {
+      RegexQueryPartReplacer regexReplacer = (RegexQueryPartReplacer) replacer;
+      for (String input : pathologicalDdlInputs) {
+        assertLinearNoMatch(regexReplacer.getPattern(), input);
+      }
+    }
+
+    String[] pathologicalQueryInputs =
+        new String[] {
+          "SELECT" + spaces + "tbl.relname" + spaces + "AS" + spaces,
+          "SELECT" + spaces + "FROM pg_class",
+          Strings.repeat("SELECT ", 500)
+        };
+    for (QueryPartReplacer replacer : WellKnownClient.PRISMA.getQueryPartReplacements()) {
+      RegexQueryPartReplacer regexReplacer = (RegexQueryPartReplacer) replacer;
+      for (String input : pathologicalQueryInputs) {
+        assertLinearNoMatch(regexReplacer.getPattern(), input);
+      }
+    }
+  }
+
+  private static void assertLinearNoMatch(Pattern pattern, String input) {
+    long maxReads = 10L * input.length();
+    CountingCharSequence countingInput =
+        new CountingCharSequence(input, maxReads, pattern.pattern());
+    assertFalse(pattern.matcher(countingInput).find());
+  }
+
+  private static final class CountingCharSequence implements CharSequence {
+    private final String delegate;
+    private final long[] charAtCount;
+    private final long maxReads;
+    private final int originalLength;
+    private final String patternDescription;
+
+    private CountingCharSequence(String delegate, long maxReads, String patternDescription) {
+      this(delegate, new long[1], maxReads, delegate.length(), patternDescription);
+    }
+
+    private CountingCharSequence(
+        String delegate,
+        long[] charAtCount,
+        long maxReads,
+        int originalLength,
+        String patternDescription) {
+      this.delegate = delegate;
+      this.charAtCount = charAtCount;
+      this.maxReads = maxReads;
+      this.originalLength = originalLength;
+      this.patternDescription = patternDescription;
+    }
+
+    @Override
+    public int length() {
+      return delegate.length();
+    }
+
+    @Override
+    public char charAt(int index) {
+      if (++charAtCount[0] > maxReads) {
+        throw new AssertionError(
+            "Exceeded linear charAt read budget of "
+                + maxReads
+                + " for pattern "
+                + patternDescription
+                + " on input of length "
+                + originalLength);
+      }
+      return delegate.charAt(index);
+    }
+
+    @Override
+    public CharSequence subSequence(int start, int end) {
+      return new CountingCharSequence(
+          delegate.substring(start, end),
+          charAtCount,
+          maxReads,
+          originalLength,
+          patternDescription);
+    }
+
+    @Override
+    public String toString() {
+      return delegate;
     }
   }
 }
