@@ -549,6 +549,17 @@ public class PgCatalogTest {
                     + "my_schema.current_setting('server_version_num'), "
                     + "my_pg_catalog.current_setting('server_version_num') "
                     + "FROM pg_class"));
+
+    // Unstubbed / null server version settings must not throw NullPointerException.
+    PgCatalog nullVersionCatalog =
+        new PgCatalog(mock(SessionState.class), WellKnownClient.UNSPECIFIED);
+    Statement nullVersionStatement =
+        Statement.of(
+            "SELECT version(), current_setting('server_version_num') FROM pg_catalog.pg_class");
+    Statement replacedNullVersion =
+        nullVersionCatalog.replacePgCatalogTables(
+            nullVersionStatement, nullVersionStatement.getSql().toLowerCase());
+    assertTrue(replacedNullVersion.getSql().endsWith("SELECT '', '' FROM pg_class"));
   }
 
   @Test
@@ -565,9 +576,15 @@ public class PgCatalogTest {
                 + "pg_get_constraintdef(c.oid) AS condef, "
                 + "pg_get_constraintdef(c.oid), "
                 + "c.oid::regclass::text, "
+                + "COALESCE(c.oid::regclass::text, ''), "
+                + "(c.oid::regclass::text), "
                 + "\"pg_catalog\".\"pg_class\".oid::regclass::text, "
+                + "\"my-table\".oid::regclass::text, "
+                + "\"a.oid::regclass::text\".oid::regclass::text, "
                 + "\"c.oid::regclass::text\", "
+                + "'foo'.oid::regclass::text, "
                 + "$$foo$$.oid::regclass::text, "
+                + "c.oid::regclass::text_extra, "
                 + "'\"users\"'::regclass, "
                 + "'\"user''s\"'::regclass "
                 + "FROM pg_catalog.pg_class c "
@@ -585,9 +602,15 @@ public class PgCatalogTest {
                     + "conbin AS condef, "
                     + "pg_get_constraintdef(c.oid), "
                     + "c.relname, "
+                    + "COALESCE(c.relname, ''), "
+                    + "(c.relname), "
                     + "\"pg_catalog\".\"pg_class\".relname, "
+                    + "\"my-table\".relname, "
+                    + "\"a.oid::regclass::text\".relname, "
                     + "\"c.oid::regclass::text\", "
+                    + "'foo'.oid::regclass::text, "
                     + "$$foo$$.oid::regclass::text, "
+                    + "c.oid::regclass::text_extra, "
                     + "mod(abs(spanner.farm_fingerprint('public.users')), 2147483648), "
                     + "mod(abs(spanner.farm_fingerprint('public.user''s')), 2147483648) "
                     + "FROM pg_class c "
@@ -602,6 +625,19 @@ public class PgCatalogTest {
     Statement replacedSpaced =
         catalog.replacePgCatalogTables(spacedRailsQuery, spacedRailsQuery.getSql().toLowerCase());
     assertTrue(replacedSpaced.getSql().endsWith("SELECT" + spaces + "c.relname FROM pg_class c"));
+
+    // Repeated escaped single quotes followed by a double quote must not trigger quadratic
+    // scanning in the ::regclass literal pattern.
+    String repeatedEscapedQuotes = Strings.repeat("''\"", 10000);
+    Statement escapedQuotesRailsQuery =
+        Statement.of("SELECT '" + repeatedEscapedQuotes + "' FROM pg_catalog.pg_class c");
+    Statement replacedEscapedQuotes =
+        catalog.replacePgCatalogTables(
+            escapedQuotesRailsQuery, escapedQuotesRailsQuery.getSql().toLowerCase());
+    assertTrue(
+        replacedEscapedQuotes
+            .getSql()
+            .endsWith("SELECT '" + repeatedEscapedQuotes + "' FROM pg_class c"));
   }
 
   private static void assertLinearNormalization(String input, String expected) {

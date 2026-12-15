@@ -230,14 +230,14 @@ public class ClientAutoDetector {
               FunctionCallQueryPartReplacer.replaceWhenFollowedByAs(
                   "pg_get_constraintdef", "conbin AS "),
               RegexQueryPartReplacer.replace(
-                  Pattern.compile("'\"((?:''|[^'])+?)\"'::regclass"),
+                  Pattern.compile("(?<!')'\"((?:''|[^'])+?)\"'::regclass"),
                   "mod(abs(spanner.farm_fingerprint('public.$1')), 2147483648)"),
               RegexQueryPartReplacer.replace(
                   Pattern.compile(
                       "string_agg\\(enum\\.enumlabel, ',' ORDER BY enum\\.enumsortorder\\)"),
                   "''::varchar"),
               RegexQueryPartReplacer.replace(
-                  Pattern.compile("(\\s)([\\w.\"]+)\\.oid::regclass::text"), "$1$2.relname"),
+                  Pattern.compile("(?<=[\\w\"])\\.oid::regclass::text(?![\\w$])"), ".relname"),
               RegexQueryPartReplacer.replace(
                   Pattern.compile(
                       "t\\.typinput\\s*=\\s*'array_in\\(\\s*cstring\\s*,\\s*oid,\\s*integer\\)'::regprocedure"),

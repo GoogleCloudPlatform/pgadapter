@@ -27,6 +27,7 @@ import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer.ReplacementSta
 import com.google.cloud.spanner.pgadapter.utils.RegexQueryPartReplacer;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Strings;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -38,6 +39,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 @InternalApi
 public class PgCatalog {
@@ -150,6 +152,15 @@ public class PgCatalog {
       Pattern.compile(
           "\\bOPERATOR\\s*\\(\\s*pg_catalog\\.(=|<>|!=|<=|<|>=|>|!~~|!~|~~|~|\\|\\|)\\s*\\)",
           Pattern.CASE_INSENSITIVE);
+  private static final Pattern VERSION_PATTERN =
+      Pattern.compile("(?<![\\w.$])(?:pg_catalog\\.)?version\\(\\)");
+  private static final Pattern CURRENT_SETTING_SERVER_VERSION_NUM_PATTERN =
+      Pattern.compile(
+          "(?<![\\w.$])(?:pg_catalog\\.)?current_setting\\s*\\(\\s*'server_version_num'\\s*\\)");
+
+  private static String quoteSqlStringLiteralForReplacement(@Nullable String value) {
+    return Matcher.quoteReplacement("'" + Strings.nullToEmpty(value).replace("'", "''") + "'");
+  }
 
   static String normalizePgCatalogOperators(CharSequence segment) {
     Matcher matcher = PG_CATALOG_OPERATOR_PATTERN.matcher(segment);
@@ -303,17 +314,12 @@ public class PgCatalog {
             .addAll(getDefaultFunctionReplacements())
             .add(
                 RegexQueryPartReplacer.replace(
-                    Pattern.compile("(?<![\\w.$])(?:pg_catalog\\.)?version\\(\\)"),
-                    () ->
-                        Matcher.quoteReplacement(
-                            "'" + sessionState.getServerVersion().replace("'", "''") + "'")))
+                    VERSION_PATTERN,
+                    () -> quoteSqlStringLiteralForReplacement(sessionState.getServerVersion())))
             .add(
                 RegexQueryPartReplacer.replace(
-                    Pattern.compile(
-                        "(?<![\\w.$])(?:pg_catalog\\.)?current_setting\\s*\\(\\s*'server_version_num'\\s*\\)"),
-                    () ->
-                        Matcher.quoteReplacement(
-                            "'" + sessionState.getServerVersionNum().replace("'", "''") + "'")))
+                    CURRENT_SETTING_SERVER_VERSION_NUM_PATTERN,
+                    () -> quoteSqlStringLiteralForReplacement(sessionState.getServerVersionNum())))
             .addAll(wellKnownClient.getQueryPartReplacements())
             .build();
   }
