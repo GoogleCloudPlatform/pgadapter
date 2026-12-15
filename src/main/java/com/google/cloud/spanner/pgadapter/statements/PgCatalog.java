@@ -21,11 +21,13 @@ import com.google.cloud.spanner.Value;
 import com.google.cloud.spanner.pgadapter.session.SessionState;
 import com.google.cloud.spanner.pgadapter.statements.SimpleParser.TableOrIndexName;
 import com.google.cloud.spanner.pgadapter.utils.ClientAutoDetector.WellKnownClient;
+import com.google.cloud.spanner.pgadapter.utils.FunctionCallQueryPartReplacer;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer;
 import com.google.cloud.spanner.pgadapter.utils.QueryPartReplacer.ReplacementStatus;
 import com.google.cloud.spanner.pgadapter.utils.RegexQueryPartReplacer;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Strings;
 import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -37,6 +39,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 @InternalApi
 public class PgCatalog {
@@ -149,6 +152,15 @@ public class PgCatalog {
       Pattern.compile(
           "\\bOPERATOR\\s*\\(\\s*pg_catalog\\.(=|<>|!=|<=|<|>=|>|!~~|!~|~~|~|\\|\\|)\\s*\\)",
           Pattern.CASE_INSENSITIVE);
+  private static final Pattern VERSION_PATTERN =
+      Pattern.compile("(?<![\\w.$])(?:pg_catalog\\.)?version\\(\\)");
+  private static final Pattern CURRENT_SETTING_SERVER_VERSION_NUM_PATTERN =
+      Pattern.compile(
+          "(?<![\\w.$])(?:pg_catalog\\.)?current_setting\\s*\\(\\s*'server_version_num'\\s*\\)");
+
+  private static String quoteSqlStringLiteralForReplacement(@Nullable String value) {
+    return Matcher.quoteReplacement("'" + Strings.nullToEmpty(value).replace("'", "''") + "'");
+  }
 
   static String normalizePgCatalogOperators(CharSequence segment) {
     Matcher matcher = PG_CATALOG_OPERATOR_PATTERN.matcher(segment);
@@ -221,11 +233,8 @@ public class PgCatalog {
 
   private static final ImmutableList<QueryPartReplacer> DEFAULT_FUNCTION_REPLACEMENTS =
       ImmutableList.of(
-          RegexQueryPartReplacer.replace(
-              Pattern.compile("pg_catalog.pg_table_is_visible\\s*\\(.+\\)"),
-              Suppliers.ofInstance("true")),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile("pg_table_is_visible\\s*\\(.+\\)"), Suppliers.ofInstance("true")),
+          FunctionCallQueryPartReplacer.replace("pg_catalog.pg_table_is_visible", "true"),
+          FunctionCallQueryPartReplacer.replace("pg_table_is_visible", "true"),
           PgCatalog::replacePgCatalogFunctionsAndOperators,
           RegexQueryPartReplacer.replace(
               Pattern.compile("=\\s*ANY\\s*\\(current_schemas\\(\\s*true\\s*\\)\\)"),
@@ -233,36 +242,19 @@ public class PgCatalog {
           RegexQueryPartReplacer.replace(
               Pattern.compile("=\\s*ANY\\s*\\(current_schemas\\(\\s*false\\s*\\)\\)"),
               Suppliers.ofInstance(" IN ('pg_catalog', 'public')")),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile(
-                  "pg_catalog\\.obj_description\\s*\\(\\s*.+\\s*,\\s*'pg_class'\\s*\\)\\s*AS\\s+"),
-              "''::varchar AS "),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile(
-                  "pg_catalog\\.obj_description\\s*\\(\\s*.+\\s*,\\s*'pg_class'\\s*\\)"),
+          FunctionCallQueryPartReplacer.replaceWithSecondArgOptionalAs(
+              "pg_catalog.obj_description",
+              "'pg_class'",
+              "''::varchar AS ",
               "''::varchar AS obj_description"),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile("obj_description\\s*\\(\\s*.+\\s*,\\s*'pg_class'\\s*\\)\\s*AS\\s+"),
-              "''::varchar AS "),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile("obj_description\\s*\\(\\s*.+\\s*,\\s*'pg_class'\\s*\\)"),
-              "''::varchar AS obj_description"),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile(
-                  "pg_catalog\\.pg_get_partkeydef\\s*\\([^)]+\\)\\s*AS\\s+",
-                  Pattern.CASE_INSENSITIVE),
-              "''::varchar AS "),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile(
-                  "pg_catalog\\.pg_get_partkeydef\\s*\\([^)]+\\)", Pattern.CASE_INSENSITIVE),
+          FunctionCallQueryPartReplacer.replaceWithSecondArgOptionalAs(
+              "obj_description", "'pg_class'", "''::varchar AS ", "''::varchar AS obj_description"),
+          FunctionCallQueryPartReplacer.replaceCaseInsensitiveWithOptionalAs(
+              "pg_catalog.pg_get_partkeydef",
+              "''::varchar AS ",
               "''::varchar AS pg_get_partkeydef"),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile(
-                  "pg_get_partkeydef\\s*\\([^)]+\\)\\s*AS\\s+", Pattern.CASE_INSENSITIVE),
-              "''::varchar AS "),
-          RegexQueryPartReplacer.replace(
-              Pattern.compile("pg_get_partkeydef\\s*\\([^)]+\\)", Pattern.CASE_INSENSITIVE),
-              "''::varchar AS pg_get_partkeydef"));
+          FunctionCallQueryPartReplacer.replaceCaseInsensitiveWithOptionalAs(
+              "pg_get_partkeydef", "''::varchar AS ", "''::varchar AS pg_get_partkeydef"));
 
   private final ImmutableList<String> checkPrefixes;
 
@@ -322,12 +314,12 @@ public class PgCatalog {
             .addAll(getDefaultFunctionReplacements())
             .add(
                 RegexQueryPartReplacer.replace(
-                    Pattern.compile("version\\(\\)"),
-                    () -> "'" + sessionState.getServerVersion() + "'"))
+                    VERSION_PATTERN,
+                    () -> quoteSqlStringLiteralForReplacement(sessionState.getServerVersion())))
             .add(
                 RegexQueryPartReplacer.replace(
-                    Pattern.compile("current_setting\\s*\\(\\s*'server_version_num'\\s*\\)"),
-                    () -> "'" + sessionState.getServerVersionNum() + "'"))
+                    CURRENT_SETTING_SERVER_VERSION_NUM_PATTERN,
+                    () -> quoteSqlStringLiteralForReplacement(sessionState.getServerVersionNum())))
             .addAll(wellKnownClient.getQueryPartReplacements())
             .build();
   }
