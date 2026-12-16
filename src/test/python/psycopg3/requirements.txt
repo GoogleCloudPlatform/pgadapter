@@ -1,2 +1,2 @@
-psycopg[binary]==3.3.9
+psycopg[binary]==3.3.10
 pytz==2026.6
