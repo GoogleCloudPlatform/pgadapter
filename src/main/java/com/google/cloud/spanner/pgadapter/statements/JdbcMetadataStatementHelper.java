@@ -14,7 +14,10 @@
 
 package com.google.cloud.spanner.pgadapter.statements;
 
+import com.google.cloud.Tuple;
 import com.google.cloud.spanner.pgadapter.utils.PgJdbcCatalog;
+import com.google.common.collect.ImmutableList;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -26,6 +29,152 @@ import java.util.regex.Pattern;
  * with a compatible query.
  */
 class JdbcMetadataStatementHelper {
+  private static final Pattern PK_QUERY_PREFIX_PATTERN =
+      Pattern.compile(PgJdbcCatalog.PG_JDBC_PK_QUERY_PREFIX, Pattern.LITERAL);
+  private static final Pattern BEST_ROW_IDENTIFIER_PREFIX_PATTERN =
+      Pattern.compile(PgJdbcCatalog.PG_JDBC_BEST_ROW_IDENTIFIER_PREFIX, Pattern.LITERAL);
+  private static final Pattern GENERATE_SCHEMAS_ARRAY_PATTERN =
+      Pattern.compile(PgJdbcCatalog.PG_JDBC_GENERATE_SCHEMAS_ARRAY);
+  private static final Pattern TYPINPUT_ARRAY_IN_PATTERN =
+      Pattern.compile("typinput\\s*=\\s*'array_in'::regproc");
+  private static final Pattern TYPINPUT_PG_CATALOG_ARRAY_IN_PATTERN =
+      Pattern.compile("typinput\\s*=\\s*'pg_catalog\\.array_in'::regproc");
+  private static final Pattern JOIN_PG_DESCRIPTION_PATTERN =
+      Pattern.compile(" JOIN pg_catalog.pg_description", Pattern.LITERAL);
+  private static final Pattern PG_AM_PATTERN =
+      Pattern.compile(" pg_catalog.pg_am", Pattern.LITERAL);
+  private static final Pattern FROM_PG_SETTINGS_PATTERN =
+      Pattern.compile("(?<=\\s)FROM\\s+pg_catalog\\.pg_settings");
+  private static final Pattern JOIN_PG_ATTRIBUTE_PATTERN =
+      Pattern.compile(" JOIN pg_catalog.pg_attribute a", Pattern.LITERAL);
+  private static final Pattern SELECT_ATTTYPID_PATTERN =
+      Pattern.compile(",a.atttypid,", Pattern.LITERAL);
+  private static final Pattern NSPNAME_NOT_PG_PATTERN =
+      Pattern.compile("AND n.nspname !~ '^pg_'", Pattern.LITERAL);
+  private static final Pattern RELAM_JOIN_PATTERN =
+      Pattern.compile("AND ci.relam=am.oid", Pattern.LITERAL);
+  private static final Pattern ATTTYPID_JOIN_PATTERN =
+      Pattern.compile(" ON (a.atttypid = t.oid)", Pattern.LITERAL);
+  private static final Pattern TYPRELID_FILTER_PATTERN =
+      Pattern.compile(
+          " (t.typrelid = 0 OR (SELECT c.relkind = 'c' FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid))",
+          Pattern.LITERAL);
+  private static final Pattern PG_CLASS_REGCLASS_PATTERN =
+      Pattern.compile("'pg_class'::regclass", Pattern.LITERAL);
+  private static final Pattern GET_TABLES_CURRENT_DB_PATTERN =
+      Pattern.compile(" AND current_database\\(\\) = '(?:''|[^'])*'");
+  private static final Pattern GET_COLUMNS_CURRENT_DB_PATTERN =
+      Pattern.compile("AND current_database\\(\\) = (?:'(?:''|[^'])*'|\\?)");
+  private static final Pattern INDEX_INFO_QUOTED_ORDER_BY_PATTERN =
+      Pattern.compile(
+          ") AS tmp ORDER BY \"NON_UNIQUE\", \"TYPE\", \"INDEX_NAME\", \"ORDINAL_POSITION\"",
+          Pattern.LITERAL);
+  private static final Pattern MD5SUM_NOT_LIKE_PATTERN =
+      Pattern.compile(Pattern.quote(LiquibaseStatementHelper.MD5SUM_NOT_LIKE) + "\\z");
+
+  private static final String INDEX_INFO_ORDER_BY_REPLACEMENT =
+      "ORDER BY IDX.TABLE_NAME, IS_UNIQUE DESC, IDX.INDEX_NAME, CASE WHEN ORDINAL_POSITION IS NULL THEN 0 ELSE ORDINAL_POSITION END";
+
+  private static final ImmutableList<Tuple<Pattern, String>> GET_TABLES_RELKIND_REPLACEMENTS =
+      ImmutableList.of(
+          literalReplacement(
+              "c.relkind = 'r' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TABLE'"),
+          literalReplacement(
+              "c.relkind = 'p' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TABLE'"),
+          literalReplacement(
+              "c.relkind IN ('r','p') AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TABLE'"),
+          literalReplacement(
+              "c.relkind = 'v' AND n.nspname <> 'pg_catalog' AND n.nspname <> 'information_schema'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'VIEW'"),
+          literalReplacement(
+              "c.relkind = 'i' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'INDEX'"),
+          literalReplacement(
+              "c.relkind = 'I' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'INDEX'"),
+          literalReplacement(
+              "c.relkind = 'S' AND n.nspname ~ '^pg_temp_'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP SEQUENCE'"),
+          literalReplacement(
+              "c.relkind = 'S'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SEQUENCE'"),
+          literalReplacement(
+              "c.relkind = 'c' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TYPE'"),
+          literalReplacement(
+              "c.relkind = 'r' AND (n.nspname = 'pg_catalog' OR n.nspname = 'information_schema')",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM TABLE'"),
+          literalReplacement(
+              "c.relkind = 'r' AND n.nspname = 'pg_toast'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM TOAST TABLE'"),
+          literalReplacement(
+              "c.relkind = 'i' AND n.nspname = 'pg_toast'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM TOAST INDEX'"),
+          literalReplacement(
+              "c.relkind = 'v' AND (n.nspname = 'pg_catalog' OR n.nspname = 'information_schema')",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM VIEW'"),
+          literalReplacement(
+              "c.relkind = 'i' AND (n.nspname = 'pg_catalog' OR n.nspname = 'information_schema')",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM INDEX'"),
+          literalReplacement(
+              "c.relkind IN ('r','p') AND n.nspname ~ '^pg_temp_'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP TABLE'"),
+          literalReplacement(
+              "c.relkind = 'r' AND n.nspname ~ '^pg_temp_'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP TABLE'"),
+          literalReplacement(
+              "c.relkind = 'i' AND n.nspname ~ '^pg_temp_'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP INDEX'"),
+          literalReplacement(
+              "c.relkind = 'v' AND n.nspname ~ '^pg_temp_'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP VIEW'"),
+          literalReplacement(
+              "c.relkind = 'f'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'FOREIGN TABLE'"),
+          literalReplacement(
+              "c.relkind = 'm'",
+              "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'MATERIALIZED VIEW'"));
+
+  private static final String PK_QUERY_REPLACEMENT =
+      Matcher.quoteReplacement(PgJdbcCatalog.PG_JDBC_PK_QUERY_REPLACEMENT);
+  private static final String GENERATE_SCHEMAS_ARRAY_REPLACEMENT =
+      Matcher.quoteReplacement(PgJdbcCatalog.PG_JDBC_GENERATE_SCHEMAS_ARRAY_REPLACEMENT);
+  private static final String JOIN_PG_DESCRIPTION_REPLACEMENT =
+      Matcher.quoteReplacement(String.format(" JOIN (%s)", PgJdbcCatalog.PG_DESCRIPTION));
+  private static final String PG_AM_REPLACEMENT =
+      Matcher.quoteReplacement(String.format(" (%s)", PgJdbcCatalog.PG_AM));
+  private static final String FROM_PG_SETTINGS_REPLACEMENT =
+      Matcher.quoteReplacement(String.format("FROM (%s) pg_settings", PgJdbcCatalog.PG_SETTINGS));
+  private static final String MD5SUM_NOT_LIKE_REPLACEMENT =
+      Matcher.quoteReplacement(LiquibaseStatementHelper.MD5SUM_NOT_LIKE_REPLACEMENT);
+  private static final String JOIN_PG_ATTRIBUTE_REPLACEMENT =
+      Matcher.quoteReplacement(
+          String.format(
+              " JOIN pg_catalog.pg_attribute a INNER JOIN (%s) a_spanner ON a.attrelid=a_spanner.attrelid AND a.attname=a_spanner.attname",
+              PgJdbcCatalog.PG_ATTR_TYPE));
+
+  private static final String[] POTENTIAL_METADATA_TARGETS = {
+    "pg_catalog.", "pg_class", "databasechangelog"
+  };
+
+  private static final Pattern GET_COLUMNS_WHERE_PREFIX_1_PATTERN =
+      Pattern.compile(
+          " WHERE c.relkind in ('r','p','v','f','m') and a.attnum > 0 AND NOT a.attisdropped ",
+          Pattern.LITERAL);
+  private static final Pattern GET_COLUMNS_WHERE_PREFIX_2_PATTERN =
+      Pattern.compile(
+          " WHERE c.relkind in ('r','v','f','m') and a.attnum > 0 AND NOT a.attisdropped ",
+          Pattern.LITERAL);
+  private static final Pattern GET_PRIMARY_KEY_CONTYPE_WHERE_PATTERN =
+      Pattern.compile(" WHERE con.contype = 'p'", Pattern.LITERAL);
+
+  private static Tuple<Pattern, String> literalReplacement(String target, String replacement) {
+    return Tuple.of(
+        Pattern.compile(target, Pattern.LITERAL), Matcher.quoteReplacement(replacement));
+  }
 
   /**
    * Indicates whether a SQL statement could potentially be a JDBC metadata query that needs
@@ -35,10 +184,9 @@ class JdbcMetadataStatementHelper {
    * @return true if the query could be a JDBC metadata query, and false if it definitely not.
    */
   static boolean isPotentialJdbcMetadataStatement(String sql) {
-    // All JDBC metadata queries that need any replacements reference the pg_catalog schema.
-    return sql.contains("pg_catalog.")
-        || sql.contains("pg_class")
-        || sql.contains("databasechangelog");
+    // All JDBC metadata queries that need any replacements reference the pg_catalog schema,
+    // pg_class, or databasechangelog outside literals and comments.
+    return SqlRewriter.containsAnyOutsideLiteralsAndComments(sql, POTENTIAL_METADATA_TARGETS);
   }
 
   static String replaceJdbcMetadataStatement(String sql) {
@@ -64,13 +212,20 @@ class JdbcMetadataStatementHelper {
     if (sql.startsWith(PgJdbcCatalog.PG_JDBC_GET_SCHEMAS_PREFIX_V42_7_5)) {
       return replaceGetSchemasQuery(sql, PgJdbcCatalog.PG_JDBC_GET_SCHEMAS_REPLACEMENT_UPPER_CASE);
     }
-    if (sql.contains(LiquibaseStatementHelper.TAG_STATEMENT_PART)) {
+    if (SqlRewriter.containsAnyOutsideLiteralsAndComments(
+        sql, LiquibaseStatementHelper.TAG_STATEMENT_PART)) {
       return LiquibaseStatementHelper.replaceTagStatement(sql);
     }
     if (sql.endsWith(LiquibaseStatementHelper.MD5SUM_NOT_LIKE)) {
-      return sql.replace(
-          LiquibaseStatementHelper.MD5SUM_NOT_LIKE,
-          LiquibaseStatementHelper.MD5SUM_NOT_LIKE_REPLACEMENT);
+      Tuple<Boolean, String> md5sumReplaced =
+          SqlRewriter.replacePatternRespectingLiteralsAndComments(
+              MD5SUM_NOT_LIKE_PATTERN,
+              sql,
+              () -> MD5SUM_NOT_LIKE_REPLACEMENT,
+              /* replaceEntireStatement= */ false);
+      if (Boolean.TRUE.equals(md5sumReplaced.x())) {
+        return md5sumReplaced.y();
+      }
     }
     if (sql.startsWith(PgJdbcCatalog.PG_JDBC_GET_TABLES_PREFIX_1)
         || sql.startsWith(PgJdbcCatalog.PG_JDBC_GET_TABLES_PREFIX_2)
@@ -158,209 +313,162 @@ class JdbcMetadataStatementHelper {
       return PgJdbcCatalog.PG_JDBC_GET_SEQUENCES_REPLACEMENT;
     }
 
-    // The query that is used to fetch the primary keys of a table was re-written when the PG driver
-    // went from 42.2.x to 42.3.x. We translate the 42.3.x query back to the 42.2.x version here,
-    // so we can use the same query replacement for both versions.
-    if (sql.startsWith(PgJdbcCatalog.PG_JDBC_PK_QUERY_PREFIX_42_3)) {
-      sql = replacePG42_3_PkQuery_With_42_2_Query(sql);
-    }
+    // Replace fixed query prefixes and known unsupported tables, respecting string literals,
+    // double-quoted identifiers, and comments.
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            PK_QUERY_PREFIX_PATTERN, sql, PK_QUERY_REPLACEMENT);
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            BEST_ROW_IDENTIFIER_PREFIX_PATTERN, sql, PK_QUERY_REPLACEMENT);
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            GENERATE_SCHEMAS_ARRAY_PATTERN, sql, GENERATE_SCHEMAS_ARRAY_REPLACEMENT);
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            TYPINPUT_ARRAY_IN_PATTERN, sql, "substring(typname, 1, 1)='_'");
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            TYPINPUT_PG_CATALOG_ARRAY_IN_PATTERN, sql, "substring(typname, 1, 1)='_'");
 
-    // Replace fixed query prefixes and known unsupported tables.
-    return sql
-        // Replace fixed query prefixes.
-        .replace(PgJdbcCatalog.PG_JDBC_PK_QUERY_PREFIX, PgJdbcCatalog.PG_JDBC_PK_QUERY_REPLACEMENT)
-        .replace(
-            PgJdbcCatalog.PG_JDBC_BEST_ROW_IDENTIFIER_PREFIX,
-            PgJdbcCatalog.PG_JDBC_PK_QUERY_REPLACEMENT)
-        .replaceAll(
-            PgJdbcCatalog.PG_JDBC_GENERATE_SCHEMAS_ARRAY,
-            PgJdbcCatalog.PG_JDBC_GENERATE_SCHEMAS_ARRAY_REPLACEMENT)
-        .replaceAll("typinput\\s*=\\s*'array_in'::regproc", "substring(typname, 1, 1)='_'")
-        .replaceAll(
-            "typinput\\s*=\\s*'pg_catalog\\.array_in'::regproc", "substring(typname, 1, 1)='_'")
+    // Replace unsupported pg_catalog tables with fixed (empty) sub-selects.
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            JOIN_PG_DESCRIPTION_PATTERN, sql, JOIN_PG_DESCRIPTION_REPLACEMENT);
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            PG_AM_PATTERN, sql, PG_AM_REPLACEMENT);
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            FROM_PG_SETTINGS_PATTERN, sql, FROM_PG_SETTINGS_REPLACEMENT);
 
-        // Replace unsupported pg_catalog tables with fixed (empty) sub-selects.
-        .replace(
-            " JOIN pg_catalog.pg_description",
-            String.format(" JOIN (%s)", PgJdbcCatalog.PG_DESCRIPTION))
-        .replace(" pg_catalog.pg_am", String.format(" (%s)", PgJdbcCatalog.PG_AM))
-        .replaceAll(
-            "\\s+FROM\\s+pg_catalog\\.pg_settings",
-            String.format(" FROM (%s) pg_settings", PgJdbcCatalog.PG_SETTINGS))
+    // Add joins for tables that miss information to get the required information.
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            JOIN_PG_ATTRIBUTE_PATTERN, sql, JOIN_PG_ATTRIBUTE_REPLACEMENT);
 
-        // Add joins for tables that miss information to get the required information.
-        .replace(
-            " JOIN pg_catalog.pg_attribute a",
-            String.format(
-                " JOIN pg_catalog.pg_attribute a INNER JOIN (%s) a_spanner ON a.attrelid=a_spanner.attrelid AND a.attname=a_spanner.attname",
-                PgJdbcCatalog.PG_ATTR_TYPE))
+    // Replace select list expressions for those that might miss information.
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            SELECT_ATTTYPID_PATTERN,
+            sql,
+            ",coalesce(a.atttypid, a_spanner.spanner_atttypid) as atttypid,");
 
-        // Replace select list expressions for those that might miss information.
-        .replace(",a.atttypid,", ",coalesce(a.atttypid, a_spanner.spanner_atttypid) as atttypid,")
+    // Replace expressions known to be in JDBC metadata queries that are not supported.
+    // Replace !~ with NOT <expr> ~
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            NSPNAME_NOT_PG_PATTERN, sql, "AND NOT n.nspname ~ '^pg_'");
 
-        // Replace expressions known to be in JDBC metadata queries that are not supported.
-        // Replace !~ with NOT <expr> ~
-        .replace("AND n.nspname !~ '^pg_'", "AND NOT n.nspname ~ '^pg_'")
+    // Replace where and join conditions known to be in JDBC metadata queries that need
+    // replacement.
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            RELAM_JOIN_PATTERN, sql, "AND coalesce(ci.relam, 1)=am.oid");
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            ATTTYPID_JOIN_PATTERN,
+            sql,
+            " ON (coalesce(a.atttypid, a_spanner.spanner_atttypid) = t.oid)");
+    sql =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            TYPRELID_FILTER_PATTERN,
+            sql,
+            " (t.typrelid::bigint = 0 OR (SELECT c.relkind = 'c' FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid))");
 
-        // Replace where and join conditions known to be in JDBC metadata queries that need
-        // replacement.
-        .replace("AND ci.relam=am.oid", "AND coalesce(ci.relam, 1)=am.oid")
-        .replace(
-            " ON (a.atttypid = t.oid)",
-            " ON (coalesce(a.atttypid, a_spanner.spanner_atttypid) = t.oid)")
-        .replace(
-            " (t.typrelid = 0 OR (SELECT c.relkind = 'c' FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid))",
-            " (t.typrelid::bigint = 0 OR (SELECT c.relkind = 'c' FROM pg_catalog.pg_class c WHERE c.oid = t.typrelid))")
+    // Replace function calls for DDL definitions with null literals.
+    sql = SqlRewriter.replaceFunctionCall(sql, "pg_catalog.pg_get_expr", false, "null");
+    sql = SqlRewriter.replaceFunctionCall(sql, "pg_catalog.pg_get_indexdef", false, "null");
 
-        // Replace function calls for DDL definitions with null literals.
-        .replaceAll("pg_catalog\\.pg_get_expr\\(.+?\\)", "null")
-        .replaceAll("pg_catalog\\.pg_get_indexdef\\(.+?\\)", "null")
-
-        // Replace unsupported casts.
-        .replaceAll("'pg_class'::regclass", "0");
-  }
-
-  /**
-   * Replaces the getPrimaryKeys query in PG JDBC 42.3.x with the one in 42.2.x, so we can base the
-   * further query replacement on the 42.2.x version.
-   */
-  private static String replacePG42_3_PkQuery_With_42_2_Query(String sql) {
-    String replacedSql = PgJdbcCatalog.PG_JDBC_PK_QUERY_PREFIX;
-    String whereClause = "";
-    if (sql.contains(" AND n.nspname = ")) {
-      int startIndex = sql.indexOf(" AND n.nspname = ");
-      int endIndex = sql.indexOf(" AND ct.relname = ", startIndex);
-      whereClause += sql.substring(startIndex, endIndex);
-    }
-    if (sql.contains(" AND ct.relname = ")) {
-      int startIndex = sql.indexOf(" AND ct.relname = ");
-      int endIndex = sql.indexOf(" AND i.indisprimary ", startIndex);
-      whereClause += sql.substring(startIndex, endIndex);
-    }
-    return replacedSql + whereClause + " ORDER BY ct.relname, pk_name, key_seq";
+    // Replace unsupported casts.
+    return SqlRewriter.replacePatternRespectingLiteralsAndComments(
+        PG_CLASS_REGCLASS_PATTERN, sql, "0");
   }
 
   private static String replaceGetSchemasQuery(String sql, String replacedSql) {
-    int startIndex;
-    if (sql.contains(" AND nspname LIKE ")) {
-      startIndex = sql.indexOf(" AND nspname LIKE ");
-    } else {
-      startIndex = sql.indexOf(" ORDER BY ");
+    int startIndex = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, " AND nspname LIKE ");
+    if (startIndex < 0) {
+      startIndex = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, " ORDER BY ");
     }
-    replacedSql += sql.substring(startIndex);
-    return replacedSql
-        .replace(" AND nspname LIKE ", " AND schema_name LIKE ")
-        .replace(" ORDER BY TABLE_SCHEM", " ORDER BY schema_name");
+    if (startIndex < 0) {
+      return sql;
+    }
+    String tail =
+        SqlRewriter.replaceOutsideLiteralsAndComments(
+            sql.substring(startIndex),
+            segment ->
+                segment
+                    .replace(" AND nspname LIKE ", " AND schema_name LIKE ")
+                    .replace(" ORDER BY TABLE_SCHEM", " ORDER BY schema_name"));
+    return replacedSql + tail;
   }
 
   private static String replaceGetTablesQuery(String sql, String replacedSql) {
-    int startIndex;
     String wherePrefix = "WHERE c.relnamespace = n.oid";
-    if (sql.contains(wherePrefix)) {
-      startIndex = sql.indexOf(wherePrefix) + wherePrefix.length();
-    } else {
+    int prefixIndex = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, wherePrefix);
+    if (prefixIndex < 0) {
       return sql;
     }
-    replacedSql += " WHERE TRUE " + sql.substring(startIndex);
-    return replacedSql
-        .replaceFirst(" AND current_database\\(\\) = '.*?'", "")
-        .replace(" AND n.nspname LIKE ", " AND TABLE_SCHEMA LIKE ")
-        .replace(" AND c.relname LIKE ", " AND TABLE_NAME LIKE ")
-        .replace(
-            "c.relkind = 'r' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TABLE'")
-        .replace(
-            "c.relkind = 'p' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TABLE'")
-        .replace(
-            "c.relkind IN ('r','p') AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TABLE'")
-        .replace(
-            "c.relkind = 'p' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TABLE'")
-        .replace(
-            "c.relkind = 'v' AND n.nspname <> 'pg_catalog' AND n.nspname <> 'information_schema'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'VIEW'")
-        .replace(
-            "c.relkind = 'i' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'INDEX'")
-        .replace(
-            "c.relkind = 'I' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'INDEX'")
-        .replace(
-            "c.relkind = 'S' AND n.nspname ~ '^pg_temp_'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP SEQUENCE'")
-        .replace(
-            "c.relkind = 'S'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SEQUENCE'")
-        .replace(
-            "c.relkind = 'c' AND n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TYPE'")
-        .replace(
-            "c.relkind = 'r' AND (n.nspname = 'pg_catalog' OR n.nspname = 'information_schema')",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM TABLE'")
-        .replace(
-            "c.relkind = 'r' AND n.nspname = 'pg_toast'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM TOAST TABLE'")
-        .replace(
-            "c.relkind = 'i' AND n.nspname = 'pg_toast'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM TOAST INDEX'")
-        .replace(
-            "c.relkind = 'v' AND (n.nspname = 'pg_catalog' OR n.nspname = 'information_schema')",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM VIEW'")
-        .replace(
-            "c.relkind = 'i' AND (n.nspname = 'pg_catalog' OR n.nspname = 'information_schema')",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'SYSTEM INDEX'")
-        .replace(
-            "c.relkind IN ('r','p') AND n.nspname ~ '^pg_temp_'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP TABLE'")
-        .replace(
-            "c.relkind = 'r' AND n.nspname ~ '^pg_temp_'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP TABLE'")
-        .replace(
-            "c.relkind = 'i' AND n.nspname ~ '^pg_temp_'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP INDEX'")
-        .replace(
-            "c.relkind = 'v' AND n.nspname ~ '^pg_temp_'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP VIEW'")
-        .replace(
-            "c.relkind = 'S' AND n.nspname ~ '^pg_temp_'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'TEMP SEQUENCE'")
-        .replace(
-            "c.relkind = 'f'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'FOREIGN TABLE'")
-        .replace(
-            "c.relkind = 'm'",
-            "(CASE WHEN TABLE_TYPE = 'BASE TABLE' THEN 'TABLE' ELSE TABLE_TYPE END) = 'MATERIALIZED VIEW'")
-        .replace(
-            "ORDER BY TABLE_TYPE,TABLE_SCHEM,TABLE_NAME",
-            "ORDER BY TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME");
+    int startIndex = prefixIndex + wherePrefix.length();
+    String tail = " " + sql.substring(startIndex);
+    tail =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            GET_TABLES_CURRENT_DB_PATTERN, tail, "");
+    tail =
+        SqlRewriter.replaceOutsideLiteralsAndComments(
+            tail,
+            segment ->
+                segment
+                    .replace(" AND n.nspname LIKE ", " AND TABLE_SCHEMA LIKE ")
+                    .replace(" AND c.relname LIKE ", " AND TABLE_NAME LIKE ")
+                    .replace(
+                        "ORDER BY TABLE_TYPE,TABLE_SCHEM,TABLE_NAME",
+                        "ORDER BY TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME"));
+    if (tail.contains("c.relkind")) {
+      for (Tuple<Pattern, String> relkindReplacement : GET_TABLES_RELKIND_REPLACEMENTS) {
+        tail =
+            SqlRewriter.replacePatternRespectingLiteralsAndComments(
+                relkindReplacement.x(), tail, relkindReplacement.y());
+      }
+    }
+    return replacedSql + " WHERE TRUE" + tail;
   }
 
   private static String replaceGetColumnsQuery(String sql) {
     String replacedSql = PgJdbcCatalog.PG_JDBC_GET_COLUMNS_REPLACEMENT;
     int startIndex;
-    String wherePrefix1 =
-        " WHERE c.relkind in ('r','p','v','f','m') and a.attnum > 0 AND NOT a.attisdropped ";
-    String wherePrefix2 =
-        " WHERE c.relkind in ('r','v','f','m') and a.attnum > 0 AND NOT a.attisdropped ";
-    if (sql.contains(wherePrefix1)) {
-      startIndex = sql.indexOf(wherePrefix1) + wherePrefix1.length();
-    } else if (sql.contains(wherePrefix2)) {
-      startIndex = sql.indexOf(wherePrefix2) + wherePrefix2.length();
+    int prefixIndex1 =
+        SqlRewriter.indexOfPatternRespectingLiteralsAndComments(
+            GET_COLUMNS_WHERE_PREFIX_1_PATTERN, sql);
+    int prefixIndex2 =
+        prefixIndex1 >= 0
+            ? -1
+            : SqlRewriter.indexOfPatternRespectingLiteralsAndComments(
+                GET_COLUMNS_WHERE_PREFIX_2_PATTERN, sql);
+    if (prefixIndex1 >= 0) {
+      startIndex = prefixIndex1 + GET_COLUMNS_WHERE_PREFIX_1_PATTERN.pattern().length();
+    } else if (prefixIndex2 >= 0) {
+      startIndex = prefixIndex2 + GET_COLUMNS_WHERE_PREFIX_2_PATTERN.pattern().length();
     } else {
       return sql;
     }
-    replacedSql += " WHERE TRUE " + sql.substring(startIndex).replace(") c WHERE true", "");
-    replacedSql =
-        replacedSql.replaceFirst("AND current_database\\(\\) = (:?'.*?'|\\?)", "AND TRUE");
-    return replacedSql
-        .replace(" AND n.nspname LIKE ", " AND TABLE_SCHEMA LIKE ")
-        .replace(" AND c.relname LIKE ", " AND TABLE_NAME LIKE ")
-        .replace(" AND attname LIKE ", " AND COLUMN_NAME LIKE ")
-        .replace(
-            "ORDER BY nspname,c.relname,attnum",
-            "ORDER BY TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION");
+    String tail = " " + sql.substring(startIndex);
+    tail =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            GET_COLUMNS_CURRENT_DB_PATTERN, tail, "AND TRUE");
+    tail =
+        SqlRewriter.replaceOutsideLiteralsAndComments(
+            tail,
+            segment ->
+                segment
+                    .replace(") c WHERE true", "")
+                    .replace(" AND n.nspname LIKE ", " AND TABLE_SCHEMA LIKE ")
+                    .replace(" AND c.relname LIKE ", " AND TABLE_NAME LIKE ")
+                    .replace(" AND attname LIKE ", " AND COLUMN_NAME LIKE ")
+                    .replace(
+                        "ORDER BY nspname,c.relname,attnum",
+                        "ORDER BY TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION"));
+    return replacedSql + " WHERE TRUE" + tail;
   }
 
   private static String replaceGetIndexInfoQuery(String sql) {
@@ -369,83 +477,112 @@ class JdbcMetadataStatementHelper {
     String wherePrefix1 =
         " WHERE ct.oid=i.indrelid AND ci.oid=i.indexrelid AND a.attrelid=ci.oid AND ci.relam=am.oid  AND n.oid = ct.relnamespace ";
     String wherePrefix2 = "WHERE true ";
-    if (sql.contains(wherePrefix1)) {
-      startIndex = sql.indexOf(wherePrefix1) + wherePrefix1.length();
-    } else if (sql.contains(wherePrefix2)) {
-      startIndex = sql.indexOf(wherePrefix2) + wherePrefix2.length();
+    int prefixIndex1 = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, wherePrefix1);
+    int prefixIndex2 =
+        prefixIndex1 >= 0 ? -1 : SqlRewriter.indexOfOutsideLiteralsAndComments(sql, wherePrefix2);
+    if (prefixIndex1 >= 0) {
+      startIndex = prefixIndex1 + wherePrefix1.length();
+    } else if (prefixIndex2 >= 0) {
+      startIndex = prefixIndex2 + wherePrefix2.length();
     } else {
       return sql;
     }
-    replacedSql += " WHERE TRUE " + sql.substring(startIndex);
-    return replacedSql
-        .replace(" AND n.nspname = ", " AND IDX.TABLE_SCHEMA = ")
-        .replace(" AND ct.relname = ", " AND IDX.TABLE_NAME = ")
-        .replace(" AND i.indisunique ", " AND IDX.IS_UNIQUE='YES' ")
-        .replace(
-            ") AS tmp ORDER BY \"NON_UNIQUE\", \"TYPE\", \"INDEX_NAME\", \"ORDINAL_POSITION\"",
-            " ORDER BY IDX.TABLE_NAME, IS_UNIQUE DESC, IDX.INDEX_NAME, CASE WHEN ORDINAL_POSITION IS NULL THEN 0 ELSE ORDINAL_POSITION END")
-        .replace(
-            ") AS tmp ORDER BY NON_UNIQUE, TYPE, INDEX_NAME, ORDINAL_POSITION",
-            " ORDER BY IDX.TABLE_NAME, IS_UNIQUE DESC, IDX.INDEX_NAME, CASE WHEN ORDINAL_POSITION IS NULL THEN 0 ELSE ORDINAL_POSITION END")
-        .replace(
-            "ORDER BY NON_UNIQUE, TYPE, INDEX_NAME, ORDINAL_POSITION",
-            "ORDER BY IDX.TABLE_NAME, IS_UNIQUE DESC, IDX.INDEX_NAME, CASE WHEN ORDINAL_POSITION IS NULL THEN 0 ELSE ORDINAL_POSITION END");
+    String tail = " " + sql.substring(startIndex);
+    tail =
+        SqlRewriter.replacePatternRespectingLiteralsAndComments(
+            INDEX_INFO_QUOTED_ORDER_BY_PATTERN, tail, " " + INDEX_INFO_ORDER_BY_REPLACEMENT);
+    tail =
+        SqlRewriter.replaceOutsideLiteralsAndComments(
+            tail,
+            segment ->
+                segment
+                    .replace(" AND n.nspname = ", " AND IDX.TABLE_SCHEMA = ")
+                    .replace(" AND ct.relname = ", " AND IDX.TABLE_NAME = ")
+                    .replace(" AND i.indisunique ", " AND IDX.IS_UNIQUE='YES' ")
+                    .replace(
+                        ") AS tmp ORDER BY NON_UNIQUE, TYPE, INDEX_NAME, ORDINAL_POSITION",
+                        " " + INDEX_INFO_ORDER_BY_REPLACEMENT)
+                    .replace(
+                        "ORDER BY NON_UNIQUE, TYPE, INDEX_NAME, ORDINAL_POSITION",
+                        INDEX_INFO_ORDER_BY_REPLACEMENT));
+    return replacedSql + " WHERE TRUE" + tail;
   }
 
   private static String replaceGetPrimaryKeyQuery(String sql) {
     String replacedSql = PgJdbcCatalog.PG_JDBC_GET_PRIMARY_KEY_REPLACEMENT;
+    String whereClausePrefix;
     int startIndex;
     String wherePrefix1 = " WHERE true ";
-    String wherePrefix2 = " WHERE con.contype = 'p'";
-    if (sql.contains(wherePrefix1)) {
-      startIndex = sql.indexOf(wherePrefix1) + wherePrefix1.length();
-      replacedSql += " WHERE TRUE " + sql.substring(startIndex);
-    } else if (sql.contains(wherePrefix2)) {
-      startIndex = sql.indexOf(wherePrefix2) + wherePrefix2.length();
-      replacedSql += " WHERE IDX.INDEX_TYPE='PRIMARY_KEY' " + sql.substring(startIndex);
+    int prefixIndex1 = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, wherePrefix1);
+    int prefixIndex2 =
+        prefixIndex1 >= 0
+            ? -1
+            : SqlRewriter.indexOfPatternRespectingLiteralsAndComments(
+                GET_PRIMARY_KEY_CONTYPE_WHERE_PATTERN, sql);
+    if (prefixIndex1 >= 0) {
+      startIndex = prefixIndex1 + wherePrefix1.length();
+      whereClausePrefix = " WHERE TRUE";
+    } else if (prefixIndex2 >= 0) {
+      startIndex = prefixIndex2 + GET_PRIMARY_KEY_CONTYPE_WHERE_PATTERN.pattern().length();
+      whereClausePrefix = " WHERE IDX.INDEX_TYPE='PRIMARY_KEY'";
     } else {
       return sql;
     }
-    return replacedSql
-        .replace(") result where  result.A_ATTNUM = (result.KEYS).x", "")
-        .replace("AND result.KEY_SEQ <= KEY_COUNT", "")
-        .replace(" AND n.nspname = ", " AND IDX.TABLE_SCHEMA = ")
-        .replace(" AND ct.relname = ", " AND IDX.TABLE_NAME = ")
-        .replace(" AND i.indisprimary ", " AND IDX.INDEX_TYPE='PRIMARY_KEY' ")
-        .replace(
-            "ORDER BY result.table_name, result.pk_name, result.key_seq",
-            "ORDER BY COLS.TABLE_NAME, IDX.INDEX_NAME, COLS.ORDINAL_POSITION")
-        .replace(
-            "ORDER BY table_name, pk_name, key_seq",
-            "ORDER BY COLS.TABLE_NAME, IDX.INDEX_NAME, COLS.ORDINAL_POSITION");
+    String tail =
+        SqlRewriter.replaceOutsideLiteralsAndComments(
+            " " + sql.substring(startIndex),
+            segment ->
+                segment
+                    .replace(") result where  result.A_ATTNUM = (result.KEYS).x", "")
+                    .replace("AND result.KEY_SEQ <= KEY_COUNT", "")
+                    .replace(" AND n.nspname = ", " AND IDX.TABLE_SCHEMA = ")
+                    .replace(" AND ct.relname = ", " AND IDX.TABLE_NAME = ")
+                    .replace(" AND i.indisprimary ", " AND IDX.INDEX_TYPE='PRIMARY_KEY' ")
+                    .replace(
+                        "ORDER BY result.table_name, result.pk_name, result.key_seq",
+                        "ORDER BY COLS.TABLE_NAME, IDX.INDEX_NAME, COLS.ORDINAL_POSITION")
+                    .replace(
+                        "ORDER BY table_name, pk_name, key_seq",
+                        "ORDER BY COLS.TABLE_NAME, IDX.INDEX_NAME, COLS.ORDINAL_POSITION"));
+    return replacedSql + whereClausePrefix + tail;
   }
 
   private static String replaceImportedExportedKeysQuery(
       String sql, String replacedSql, String keySeq) {
-    int startIndex;
-    if (sql.contains(" AND pkn.nspname = ")) {
-      startIndex = sql.indexOf(" AND pkn.nspname = ");
-    } else if (sql.contains(" AND fkn.nspname = ")) {
-      startIndex = sql.indexOf(" AND fkn.nspname = ");
-    } else if (sql.contains(" AND pkc.relname = ")) {
-      startIndex = sql.indexOf(" AND pkc.relname = ");
-    } else if (sql.contains(" AND fkc.relname = ")) {
-      startIndex = sql.indexOf(" AND fkc.relname = ");
-    } else {
-      startIndex = sql.indexOf(" ORDER BY ");
+    int startIndex = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, " AND pkn.nspname = ");
+    if (startIndex < 0) {
+      startIndex = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, " AND fkn.nspname = ");
     }
-    replacedSql += sql.substring(startIndex);
-    return replacedSql
-        .replace(" AND pkn.nspname = ", " AND PARENT.TABLE_SCHEMA = ")
-        .replace(" AND fkn.nspname = ", " AND CHILD.TABLE_SCHEMA = ")
-        .replace(" AND pkc.relname = ", " AND PARENT.TABLE_NAME = ")
-        .replace(" AND fkc.relname = ", " AND CHILD.TABLE_NAME = ")
-        .replace(
-            " ORDER BY fkn.nspname,fkc.relname,con.conname,pos.n",
-            " ORDER BY CHILD.TABLE_CATALOG, CHILD.TABLE_SCHEMA, CHILD.TABLE_NAME, " + keySeq)
-        .replace(
-            " ORDER BY pkn.nspname,pkc.relname, con.conname,pos.n",
-            " ORDER BY PARENT.TABLE_CATALOG, PARENT.TABLE_SCHEMA, PARENT.TABLE_NAME, " + keySeq);
+    if (startIndex < 0) {
+      startIndex = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, " AND pkc.relname = ");
+    }
+    if (startIndex < 0) {
+      startIndex = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, " AND fkc.relname = ");
+    }
+    if (startIndex < 0) {
+      startIndex = SqlRewriter.indexOfOutsideLiteralsAndComments(sql, " ORDER BY ");
+    }
+    if (startIndex < 0) {
+      return sql;
+    }
+    String tail =
+        SqlRewriter.replaceOutsideLiteralsAndComments(
+            sql.substring(startIndex),
+            segment ->
+                segment
+                    .replace(" AND pkn.nspname = ", " AND PARENT.TABLE_SCHEMA = ")
+                    .replace(" AND fkn.nspname = ", " AND CHILD.TABLE_SCHEMA = ")
+                    .replace(" AND pkc.relname = ", " AND PARENT.TABLE_NAME = ")
+                    .replace(" AND fkc.relname = ", " AND CHILD.TABLE_NAME = ")
+                    .replace(
+                        " ORDER BY fkn.nspname,fkc.relname,con.conname,pos.n",
+                        " ORDER BY CHILD.TABLE_CATALOG, CHILD.TABLE_SCHEMA, CHILD.TABLE_NAME, "
+                            + keySeq)
+                    .replace(
+                        " ORDER BY pkn.nspname,pkc.relname, con.conname,pos.n",
+                        " ORDER BY PARENT.TABLE_CATALOG, PARENT.TABLE_SCHEMA, PARENT.TABLE_NAME, "
+                            + keySeq));
+    return replacedSql + tail;
   }
 
   private static final Pattern PG_CATALOG_REPLACE_PATTERN =
