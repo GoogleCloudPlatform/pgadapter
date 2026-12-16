@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.57.2](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.57.1...v0.57.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **deps:** update eclipse-temurin:25-jre-noble base image digest ([#5320](https://github.com/GoogleCloudPlatform/pgadapter/issues/5320)) ([ac4e5fb](https://github.com/GoogleCloudPlatform/pgadapter/commit/ac4e5fbf2439790380124aa7779d17e36a82a6ce))
+* harden JDBC metadata statement rewriting against injection ([#5262](https://github.com/GoogleCloudPlatform/pgadapter/issues/5262)) ([4fa7558](https://github.com/GoogleCloudPlatform/pgadapter/commit/4fa75581d8efa3b03245bf0182cf08a1b4698a6a))
+* respect SQL literals and call boundaries in catalog rewrites ([#5261](https://github.com/GoogleCloudPlatform/pgadapter/issues/5261)) ([350d13b](https://github.com/GoogleCloudPlatform/pgadapter/commit/350d13b53a6d0161817974c9037ae1532c350589))
+
+
+### Dependencies
+
+* update dependency org.liquibase:liquibase-maven-plugin to v5.0.5 ([#5305](https://github.com/GoogleCloudPlatform/pgadapter/issues/5305)) ([ca31439](https://github.com/GoogleCloudPlatform/pgadapter/commit/ca314391b7e2aab4478bcccd2d361c314b77ced4))
+
 ## [0.57.1](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.57.0...v0.57.1) (2026-12-11)
 
 
