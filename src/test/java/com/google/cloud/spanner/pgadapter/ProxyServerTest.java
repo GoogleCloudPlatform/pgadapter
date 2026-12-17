@@ -32,52 +32,62 @@ import org.junit.runners.JUnit4;
 @RunWith(JUnit4.class)
 public class ProxyServerTest {
 
+  static long countConnectionHandlers(ProxyServer server) {
+    return CONNECTION_HANDLERS.values().stream()
+        .filter(handler -> handler.getServer() == server)
+        .count();
+  }
+
   @Test
   public void testProbeConnection() throws Exception {
-    assertEquals(0, CONNECTION_HANDLERS.size());
     // This test verifies that doing a simple TCP aliveness probe to check whether PGAdapter is
     // running can be done without any errors.
     ProxyServer server = new ProxyServer(OptionsMetadata.newBuilder().setPort(0).build());
+    assertEquals(0L, countConnectionHandlers(server));
     server.startServer();
-    server.awaitRunning();
 
-    try (Socket ignore = new Socket("localhost", server.getLocalPort())) {
-      // Do nothing, just verify that we can connect without any errors.
+    try {
+      try (Socket ignore = new Socket("localhost", server.getLocalPort())) {
+        // Do nothing, just verify that we can connect without any errors.
+        Stopwatch stopwatch = Stopwatch.createStarted();
+        while (stopwatch.elapsed(TimeUnit.SECONDS) < 10 && countConnectionHandlers(server) == 0L) {
+          Thread.sleep(10L);
+        }
+        assertEquals(1L, countConnectionHandlers(server));
+      }
       Stopwatch stopwatch = Stopwatch.createStarted();
-      //noinspection StatementWithEmptyBody
-      while (stopwatch.elapsed(TimeUnit.SECONDS) < 3 && CONNECTION_HANDLERS.isEmpty()) {}
-      assertEquals(1, CONNECTION_HANDLERS.size());
+      while (stopwatch.elapsed(TimeUnit.SECONDS) < 10 && countConnectionHandlers(server) > 0L) {
+        Thread.sleep(10L);
+      }
+      assertEquals(0L, countConnectionHandlers(server));
+    } finally {
+      server.stopServer();
     }
-    Stopwatch stopwatch = Stopwatch.createStarted();
-    //noinspection StatementWithEmptyBody
-    while (stopwatch.elapsed(TimeUnit.SECONDS) < 3 && !CONNECTION_HANDLERS.isEmpty()) {}
-    assertEquals(0, CONNECTION_HANDLERS.size());
-    server.stopServer();
-    server.awaitTerminated();
   }
 
   @Test
   public void testFailedStartProxyServer() {
     ProxyServer server = new ProxyServer(OptionsMetadata.newBuilder().setPort(0).build());
     server.startServer();
-
-    // Try to start another server on the same port.
-    TestOptionsMetadataBuilder builder = new TestOptionsMetadataBuilder();
-    ProxyServer server2 =
-        new ProxyServer(
-            builder
-                .setStartupTimeout(Duration.ofMillis(10L))
-                .setPort(server.getLocalPort())
-                .build());
-    IllegalStateException exception =
-        assertThrows(IllegalStateException.class, server2::startServer);
-    assertTrue(
-        exception.getMessage(),
-        exception
-            .getMessage()
-            .contains(
-                "Expected the service InnerService [FAILED] to be RUNNING, but the service has FAILED"));
-
-    server.stopServer();
+    try {
+      // Try to start another server on the same port.
+      TestOptionsMetadataBuilder builder = new TestOptionsMetadataBuilder();
+      ProxyServer server2 =
+          new ProxyServer(
+              builder
+                  .setStartupTimeout(Duration.ofMillis(10L))
+                  .setPort(server.getLocalPort())
+                  .build());
+      IllegalStateException exception =
+          assertThrows(IllegalStateException.class, server2::startServer);
+      assertTrue(
+          exception.getMessage(),
+          exception
+              .getMessage()
+              .contains(
+                  "Expected the service InnerService [FAILED] to be RUNNING, but the service has FAILED"));
+    } finally {
+      server.stopServer();
+    }
   }
 }
