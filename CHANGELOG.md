@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.57.3](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.57.2...v0.57.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **deps:** update Maven builder, Cloud Spanner Emulator (1.5.62), and eclipse-temurin index ([#5324](https://github.com/GoogleCloudPlatform/pgadapter/issues/5324)) ([bd3de3c](https://github.com/GoogleCloudPlatform/pgadapter/commit/bd3de3caec50f9329047be94048ca1ac14764635))
+
 ## [0.57.2](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.57.1...v0.57.2) (2026-12-16)
 
 
