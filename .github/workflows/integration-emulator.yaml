@@ -17,7 +17,7 @@ jobs:
     # Add a PostgreSQL Docker container and the emulator.
     services:
       postgres:
-        image: postgres:18
+        image: postgres:19
         env:
           POSTGRES_PASSWORD: postgres
         # Set health checks to wait until postgres has started
