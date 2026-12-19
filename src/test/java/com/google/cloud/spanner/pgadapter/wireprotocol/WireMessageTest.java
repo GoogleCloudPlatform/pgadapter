@@ -319,6 +319,7 @@ public class WireMessageTest {
     PasswordMessage passwordMessage =
         new PasswordMessage(connection, Collections.singletonMap("user", "oauth2"));
 
+    assertEquals("oauth2", passwordMessage.getUsername());
     assertFalse(passwordMessage.getPayloadString().contains(secretToken));
     assertTrue(passwordMessage.getPayloadString().contains("Username: oauth2"));
     assertTrue(passwordMessage.getPayloadString().contains("<REDACTED>"));
