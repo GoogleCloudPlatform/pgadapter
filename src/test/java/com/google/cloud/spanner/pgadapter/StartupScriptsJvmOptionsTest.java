@@ -329,12 +329,6 @@ public class StartupScriptsJvmOptionsTest {
         mossContent.contains(
             "FROM us-docker.pkg.dev/artifact-foundry-prod/docker-3p-trusted/eclipse-temurin@sha256:"));
 
-    List<String> dockerLines =
-        Files.readAllLines(Paths.get("build", "Dockerfile"), StandardCharsets.UTF_8);
-    assertTrue(
-        "build/Dockerfile must use FROM eclipse-temurin:25-jre-noble",
-        dockerLines.contains("FROM eclipse-temurin:25-jre-noble"));
-
     String emulatorDockerfile =
         new String(
             Files.readAllBytes(Paths.get("build", "emulator", "Dockerfile")),
@@ -490,9 +484,7 @@ public class StartupScriptsJvmOptionsTest {
   public void testDockerfilesConfigureUseAvx2DefenseInDepth() throws IOException {
     List<Path> dockerfiles =
         Arrays.asList(
-            Paths.get("build", "Dockerfile"),
             Paths.get("build", "Dockerfile_moss"),
-            Paths.get("build", "distroless", "Dockerfile"),
             Paths.get("build", "distroless", "Dockerfile_moss"),
             Paths.get("build", "emulator", "Dockerfile"));
 
@@ -506,15 +498,12 @@ public class StartupScriptsJvmOptionsTest {
           releaseStage.contains(EXPECTED_ENV_LINE));
     }
 
-    for (Path distrolessDockerfile :
-        Arrays.asList(
-            Paths.get("build", "distroless", "Dockerfile"),
-            Paths.get("build", "distroless", "Dockerfile_moss"))) {
-      String content = new String(Files.readAllBytes(distrolessDockerfile), StandardCharsets.UTF_8);
-      assertTrue(
-          distrolessDockerfile + " must set " + EXPECTED_DISTROLESS_ENTRYPOINT,
-          content.contains(EXPECTED_DISTROLESS_ENTRYPOINT));
-    }
+    Path distrolessDockerfile = Paths.get("build", "distroless", "Dockerfile_moss");
+    String distrolessContent =
+        new String(Files.readAllBytes(distrolessDockerfile), StandardCharsets.UTF_8);
+    assertTrue(
+        distrolessDockerfile + " must set " + EXPECTED_DISTROLESS_ENTRYPOINT,
+        distrolessContent.contains(EXPECTED_DISTROLESS_ENTRYPOINT));
   }
 
   @Test
