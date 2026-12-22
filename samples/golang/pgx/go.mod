@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.27.4
 
 require (
-	github.com/GoogleCloudPlatform/pgadapter/wrappers/golang v0.57.0
+	github.com/GoogleCloudPlatform/pgadapter/wrappers/golang v0.57.1
 	github.com/jackc/pgx/v5 v5.13.0
 )
 
