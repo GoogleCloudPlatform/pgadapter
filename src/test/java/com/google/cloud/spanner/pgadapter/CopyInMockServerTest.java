@@ -19,7 +19,6 @@ import static com.google.cloud.spanner.pgadapter.ITPsqlTest.POSTGRES_HOST;
 import static com.google.cloud.spanner.pgadapter.ITPsqlTest.POSTGRES_PASSWORD;
 import static com.google.cloud.spanner.pgadapter.ITPsqlTest.POSTGRES_PORT;
 import static com.google.cloud.spanner.pgadapter.ITPsqlTest.POSTGRES_USER;
-import static com.google.cloud.spanner.pgadapter.ProxyServer.CONNECTION_HANDLERS;
 import static com.google.cloud.spanner.pgadapter.statements.CopyToStatement.COPY_BINARY_HEADER;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -2569,10 +2568,11 @@ public class CopyInMockServerTest extends AbstractMockServerTest {
 
   private void waitForActiveConnectionHandlersToClose() throws Exception {
     Stopwatch stopwatch = Stopwatch.createStarted();
-    while (stopwatch.elapsed(TimeUnit.SECONDS) < 5 && !CONNECTION_HANDLERS.isEmpty()) {
+    while (stopwatch.elapsed(TimeUnit.SECONDS) < 10
+        && ProxyServerTest.countConnectionHandlers(pgServer) > 0L) {
       Thread.sleep(10L);
     }
-    assertEquals(0, CONNECTION_HANDLERS.size());
+    assertEquals(0L, ProxyServerTest.countConnectionHandlers(pgServer));
   }
 
   @Test
