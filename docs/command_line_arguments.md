@@ -64,8 +64,9 @@
   * Turns on authentication for the proxy server. Clients are then requested
     to supply a username and password during a connection request.
   * The username and password must contain one of the following:
-    1. The password field must contain the JSON payload of a credentials file, for example from a service account key file. The username will be ignored in this case.
-    2. The password field must contain the private key from a service account key file. The username must contain the email address of the corresponding service account.
+    1. The username must be `oauth2` and the password field must contain a valid OAuth2 access token.
+    2. The password field must contain the JSON payload of a service account key file. The username will be ignored in this case.
+    3. The password field must contain the private key from a service account key file. The username must contain the email address of the corresponding service account.
   * Note that SSL is not supported for the connection between the client and
     PGAdapter. The proxy should therefore only be used within a private network.
     The connection between PGAdapter and Cloud Spanner is always secured with SSL.

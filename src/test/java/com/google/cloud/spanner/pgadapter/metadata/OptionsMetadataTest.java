@@ -270,6 +270,24 @@ public class OptionsMetadataTest {
   }
 
   @Test
+  public void testShouldAuthenticateWithDefaultDatabaseDoesNotRequireDefaultCredentials() {
+    OptionsMetadata options =
+        new OptionsMetadata(
+            new String[] {
+              "-p", "test-project", "-i", "test-instance", "-d", "test-database", "-a"
+            }) {
+          @Override
+          void tryGetDefaultCredentials() throws IOException {
+            throw new IOException("no default credentials");
+          }
+        };
+    assertTrue(options.shouldAuthenticate());
+    assertEquals(
+        "cloudspanner:/projects/test-project/instances/test-instance/databases/test-database;userAgent=pg-adapter",
+        options.getDefaultConnectionUrl());
+  }
+
+  @Test
   public void testCredentials() {
     OptionsMetadata options = new OptionsMetadata(new String[] {"-c", "credentials.json"});
     assertFalse(options.shouldAuthenticate());
