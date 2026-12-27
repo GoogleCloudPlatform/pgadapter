@@ -142,6 +142,14 @@ public class CloseMessageMockServerTest extends AbstractMockServerTest {
     outputStream.writeInt(maxRows);
   }
 
+  private void sendExecuteAndClose(DataOutputStream outputStream, String name, String sql)
+      throws IOException {
+    sendParse(outputStream, name, sql);
+    sendBind(outputStream, name, name);
+    sendExecute(outputStream, name, 0);
+    sendClose(outputStream, 'P', name);
+  }
+
   private void sendDescribe(DataOutputStream outputStream, char type, String name)
       throws IOException {
     byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
@@ -236,6 +244,12 @@ public class CloseMessageMockServerTest extends AbstractMockServerTest {
     assertEquals(status, (char) inputStream.readByte());
   }
 
+  private void assertNoticeResponse(DataInputStream inputStream) throws IOException {
+    assertEquals('N', inputStream.readByte());
+    int length = inputStream.readInt();
+    inputStream.readFully(new byte[length - 4]);
+  }
+
   private void assertErrorResponse(DataInputStream inputStream) throws IOException {
     assertEquals('E', inputStream.readByte());
     int length = inputStream.readInt();
@@ -293,6 +307,120 @@ public class CloseMessageMockServerTest extends AbstractMockServerTest {
       assertDataRow(inputStream);
       assertCommandComplete(inputStream);
       assertCloseComplete(inputStream);
+      assertReadyForQuery(inputStream);
+    }
+  }
+
+  @Test
+  public void testRetryWarningOrderInPipeline() throws Exception {
+    try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+      socket.setSoTimeout(10000);
+      initializeConnection(inputStream, outputStream);
+      sendParse(outputStream, "begin", "BEGIN");
+      sendBind(outputStream, "p_begin", "begin");
+      sendExecute(outputStream, "p_begin", 0);
+      sendParse(outputStream, "insert", INSERT_STATEMENT.getSql());
+      sendBind(outputStream, "p_insert", "insert");
+      sendExecute(outputStream, "p_insert", 0);
+      sendSync(outputStream);
+      outputStream.flush();
+      assertParseComplete(inputStream);
+      assertBindComplete(inputStream);
+      assertCommandComplete(inputStream);
+      assertParseComplete(inputStream);
+      assertBindComplete(inputStream);
+      assertCommandComplete(inputStream);
+      assertReadyForQuery(inputStream, 'T');
+
+      mockSpanner.abortNextStatement();
+      sendClose(outputStream, 'P', "p_insert");
+      // The local SET completes before the statement that triggers the retry.
+      sendExecuteAndClose(outputStream, "setting", "SET client_min_messages = warning");
+      sendExecuteAndClose(outputStream, "update", UPDATE_STATEMENT.getSql());
+      sendSync(outputStream);
+      outputStream.flush();
+
+      assertCloseComplete(inputStream);
+      assertParseComplete(inputStream);
+      assertBindComplete(inputStream);
+      assertCommandComplete(inputStream);
+      assertCloseComplete(inputStream);
+      assertParseComplete(inputStream);
+      assertBindComplete(inputStream);
+      assertNoticeResponse(inputStream);
+      assertCommandComplete(inputStream);
+      assertCloseComplete(inputStream);
+      assertReadyForQuery(inputStream, 'T');
+
+      mockSpanner.abortNextStatement();
+      sendExecuteAndClose(outputStream, "read", SELECT1.getSql());
+      sendSync(outputStream);
+      outputStream.flush();
+      assertParseComplete(inputStream);
+      assertBindComplete(inputStream);
+      assertNoticeResponse(inputStream);
+      assertDataRow(inputStream);
+      assertCommandComplete(inputStream);
+      assertCloseComplete(inputStream);
+      assertReadyForQuery(inputStream, 'T');
+
+      // Change the replayed query result so that the next retry fails.
+      mockSpanner.putStatementResult(StatementResult.query(SELECT1, SELECT2_RESULTSET));
+      mockSpanner.abortNextStatement();
+      sendExecuteAndClose(outputStream, "commit", "COMMIT");
+      sendSync(outputStream);
+      outputStream.flush();
+      assertParseComplete(inputStream);
+      assertBindComplete(inputStream);
+      assertNoticeResponse(inputStream);
+      assertErrorResponse(inputStream);
+      assertReadyForQuery(inputStream);
+    }
+  }
+
+  @Test
+  public void testRetryWarningOnImplicitCommit() throws Exception {
+    checkRetryWarningOnImplicitCommit(false);
+  }
+
+  @Test
+  public void testRetryWarningOnFailedImplicitCommit() throws Exception {
+    checkRetryWarningOnImplicitCommit(true);
+  }
+
+  private void checkRetryWarningOnImplicitCommit(boolean failRetry) throws Exception {
+    Statement insert = Statement.of("INSERT INTO foo VALUES (42)");
+    mockSpanner.putStatementResult(StatementResult.update(insert, 1));
+    try (Socket socket = new Socket("localhost", pgServer.getLocalPort());
+        DataInputStream inputStream = new DataInputStream(socket.getInputStream());
+        DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream())) {
+      socket.setSoTimeout(10000);
+      initializeConnection(inputStream, outputStream);
+      sendExecuteAndClose(outputStream, "insert", insert.getSql());
+      sendFlush(outputStream);
+      outputStream.flush();
+      assertParseComplete(inputStream);
+      assertBindComplete(inputStream);
+      assertCommandComplete(inputStream);
+      assertCloseComplete(inputStream);
+
+      // The implicit transaction commits on Sync, after the portal has closed.
+      if (failRetry) {
+        mockSpanner.putStatementResult(StatementResult.update(insert, 0));
+      }
+      mockSpanner.abortNextStatement();
+      sendSync(outputStream);
+      outputStream.flush();
+      assertNoticeResponse(inputStream);
+      if (failRetry) {
+        assertErrorResponse(inputStream);
+      }
+      assertReadyForQuery(inputStream);
+
+      sendSync(outputStream);
+      outputStream.flush();
       assertReadyForQuery(inputStream);
     }
   }

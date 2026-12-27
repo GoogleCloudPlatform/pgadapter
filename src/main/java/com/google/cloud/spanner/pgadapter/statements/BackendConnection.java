@@ -73,6 +73,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Stopwatch;
 import com.google.common.base.Suppliers;
+import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableMap.Builder;
@@ -125,6 +126,7 @@ public class BackendConnection {
   private static final Logger logger = Logger.getLogger(BackendConnection.class.getName());
 
   public static final AttributeKey<String> DB_STATEMENT = AttributeKey.stringKey("db.statement");
+  static final int SYNC_MESSAGE_INDEX = -1;
 
   private final Tracer tracer;
 
@@ -216,6 +218,7 @@ public class BackendConnection {
    * possible to batch multiple statements together when sending them to Cloud Spanner.
    */
   abstract class BufferedStatement<T> {
+    private int messageIndex = -1;
     final ParsedStatement parsedStatement;
     final Statement statement;
     final SettableFuture<T> result;
@@ -919,6 +922,8 @@ public class BackendConnection {
   private TransactionMode transactionMode = TransactionMode.IMPLICIT;
   private final String currentSchema = "public";
   private final List<BufferedStatement<?>> bufferedStatements = new ArrayList<>();
+  private int currentMessageIndex = SYNC_MESSAGE_INDEX;
+  @Nullable private ArrayListMultimap<Integer, Integer> retryWarnings;
   // TODO: Move savepoint tracking, transaction error handling, and session state management to the
   // Spanner Connection API. Tracking savepoints here is a temporary stop-gap in PGAdapter to allow
   // ROLLBACK TO SAVEPOINT after an error without eagerly rolling back the underlying Spanner
@@ -959,6 +964,14 @@ public class BackendConnection {
           @Override
           public void retryStarting(
               Timestamp transactionStarted, long transactionId, int retryAttempt) {
+            if (!"error"
+                .equalsIgnoreCase(sessionState.get(null, "client_min_messages").getSetting())) {
+              if (retryWarnings == null) {
+                retryWarnings = ArrayListMultimap.create();
+              }
+              // Spanner calls retryStarting before incrementing its retry counter.
+              retryWarnings.put(currentMessageIndex, retryAttempt + 1);
+            }
             logger.log(
                 Level.FINE,
                 () ->
@@ -1131,6 +1144,26 @@ public class BackendConnection {
     flush(false);
   }
 
+  // A protocol message can buffer zero or more statements. Keep retries with the message
+  // that caused them, even when several messages are executed together before any are sent.
+  void associateStatementsWithMessage(int messageIndex) {
+    for (int i = bufferedStatements.size() - 1; i >= 0; i--) {
+      BufferedStatement<?> statement = bufferedStatements.get(i);
+      if (statement.messageIndex != -1) {
+        break;
+      }
+      statement.messageIndex = messageIndex;
+    }
+  }
+
+  List<Integer> takeRetryWarnings(int messageIndex) {
+    return retryWarnings == null ? ImmutableList.of() : retryWarnings.removeAll(messageIndex);
+  }
+
+  void clearRetryWarnings() {
+    retryWarnings = null;
+  }
+
   /**
    * Flushes the buffered statements to Spanner and commits/rollbacks the implicit transaction (if
    * any).
@@ -1222,6 +1255,7 @@ public class BackendConnection {
     try {
       while (index < bufferedStatements.size()) {
         BufferedStatement<?> bufferedStatement = bufferedStatements.get(index);
+        currentMessageIndex = bufferedStatement.messageIndex;
         maybeBeginImplicitTransaction(index, isSync);
         if (connectionState != ConnectionState.ABORTED) {
           // Prepare the connection for executing a DDL statement. This could include committing the
@@ -1312,6 +1346,7 @@ public class BackendConnection {
         spannerConnection.abortBatch();
       }
     } finally {
+      currentMessageIndex = SYNC_MESSAGE_INDEX;
       failBufferedStatements(PGExceptionFactory.newQueryCancelledException());
       bufferedStatements.clear();
     }

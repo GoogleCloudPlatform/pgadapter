@@ -95,6 +95,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.SQLWarning;
 import java.sql.Savepoint;
 import java.sql.Types;
 import java.time.LocalDate;
@@ -122,6 +123,7 @@ import org.postgresql.jdbc.PgStatement;
 import org.postgresql.util.PGInterval;
 import org.postgresql.util.PGobject;
 import org.postgresql.util.PSQLException;
+import org.postgresql.util.PSQLWarning;
 
 @RunWith(Parameterized.class)
 public class JdbcMockServerTest extends AbstractMockServerTest {
@@ -6772,6 +6774,68 @@ public class JdbcMockServerTest extends AbstractMockServerTest {
             resultSet.getString(1));
         assertFalse(resultSet.next());
       }
+    }
+  }
+
+  @Test
+  public void testTransactionRetryWarning() throws SQLException {
+    checkTransactionRetryWarning(createUrl());
+    checkTransactionRetryWarning(createUrl() + "&preferQueryMode=simple");
+  }
+
+  private void checkTransactionRetryWarning(String url) throws SQLException {
+    try (Connection connection = DriverManager.getConnection(url);
+        java.sql.Statement statement = connection.createStatement()) {
+      connection.setAutoCommit(false);
+      assertEquals(INSERT_COUNT, statement.executeUpdate(INSERT_STATEMENT.getSql()));
+      assertNull(statement.getWarnings());
+
+      mockSpanner.abortNextStatement();
+      assertEquals(UPDATE_COUNT, statement.executeUpdate(UPDATE_STATEMENT.getSql()));
+      SQLWarning warning = statement.getWarnings();
+      assertNotNull(warning);
+      assertEquals(SQLState.Warning.toString(), warning.getSQLState());
+      PSQLWarning pgWarning = (PSQLWarning) warning;
+      assertEquals("WARNING", pgWarning.getServerErrorMessage().getSeverity());
+      assertEquals(
+          "Retrying read/write transaction (attempt 1)",
+          pgWarning.getServerErrorMessage().getMessage());
+      assertNull(warning.getNextWarning());
+
+      assertEquals(UPDATE_COUNT, statement.executeUpdate(UPDATE_STATEMENT.getSql()));
+      assertNull(statement.getWarnings());
+      connection.commit();
+    }
+  }
+
+  @Test
+  public void testTransactionRetryWarningRespectsClientMinMessages() throws SQLException {
+    try (Connection connection = DriverManager.getConnection(createUrl());
+        java.sql.Statement statement = connection.createStatement()) {
+      statement.execute("SET client_min_messages = error");
+      connection.setAutoCommit(false);
+      statement.executeUpdate(INSERT_STATEMENT.getSql());
+      mockSpanner.abortNextStatement();
+      assertEquals(UPDATE_COUNT, statement.executeUpdate(UPDATE_STATEMENT.getSql()));
+      assertNull(statement.getWarnings());
+      connection.commit();
+    }
+  }
+
+  @Test
+  public void testNoWarningWhenTransactionRetriesDisabled() throws SQLException {
+    try (Connection connection = DriverManager.getConnection(createUrl());
+        java.sql.Statement statement = connection.createStatement()) {
+      statement.execute("SET spanner.retry_aborts_internally=false");
+      connection.setAutoCommit(false);
+      statement.executeUpdate(INSERT_STATEMENT.getSql());
+      mockSpanner.abortNextStatement();
+      PSQLException exception =
+          assertThrows(
+              PSQLException.class, () -> statement.executeUpdate(UPDATE_STATEMENT.getSql()));
+      assertEquals(SQLState.SerializationFailure.toString(), exception.getSQLState());
+      assertNull(statement.getWarnings());
+      connection.rollback();
     }
   }
 

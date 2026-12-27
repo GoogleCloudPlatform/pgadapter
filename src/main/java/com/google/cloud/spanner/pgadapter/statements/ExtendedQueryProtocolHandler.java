@@ -16,12 +16,16 @@ package com.google.cloud.spanner.pgadapter.statements;
 
 import static com.google.cloud.spanner.pgadapter.Server.getVersion;
 import static com.google.cloud.spanner.pgadapter.statements.BackendConnection.DB_STATEMENT;
+import static com.google.cloud.spanner.pgadapter.statements.BackendConnection.SYNC_MESSAGE_INDEX;
 
 import com.google.cloud.spanner.DatabaseId;
 import com.google.cloud.spanner.pgadapter.ConnectionHandler;
 import com.google.cloud.spanner.pgadapter.error.PGExceptionFactory;
+import com.google.cloud.spanner.pgadapter.error.SQLState;
 import com.google.cloud.spanner.pgadapter.utils.Logging;
 import com.google.cloud.spanner.pgadapter.utils.Logging.Action;
+import com.google.cloud.spanner.pgadapter.wireoutput.NoticeResponse;
+import com.google.cloud.spanner.pgadapter.wireoutput.NoticeResponse.NoticeSeverity;
 import com.google.cloud.spanner.pgadapter.wireoutput.ReadyResponse;
 import com.google.cloud.spanner.pgadapter.wireprotocol.AbstractQueryProtocolMessage;
 import com.google.cloud.spanner.pgadapter.wireprotocol.SyncMessage;
@@ -161,6 +165,7 @@ public class ExtendedQueryProtocolHandler {
     if (isRecordingEvents()) {
       addEvent(message.receivedEventDescription(), Attributes.of(DB_STATEMENT, message.getSql()));
     }
+    backendConnection.associateStatementsWithMessage(messages.size());
     messages.add(message);
   }
 
@@ -185,17 +190,12 @@ public class ExtendedQueryProtocolHandler {
         // contains queries.
         sync(false);
       } else {
-        internalFlush();
+        flushMessages(backendConnection::flush, false);
       }
     } else {
-      internalFlush();
+      flushMessages(backendConnection::flush, false);
     }
     logger.log(Level.FINER, Logging.format("Flush", Action.Finished));
-  }
-
-  private void internalFlush() throws Exception {
-    backendConnection.flush();
-    flushMessages();
   }
 
   /**
@@ -206,26 +206,40 @@ public class ExtendedQueryProtocolHandler {
   public void sync(boolean includeReadyResponse) throws Exception {
     addEvent("Received Sync");
     logger.log(Level.FINER, Logging.format("Sync", Action.Starting));
-    backendConnection.sync();
-    flushMessages(includeReadyResponse);
+    flushMessages(backendConnection::sync, includeReadyResponse);
     logger.log(Level.FINER, Logging.format("Sync", Action.Finished));
   }
 
-  /** Flushes the wire-protocol messages to the frontend. */
-  private void flushMessages() throws Exception {
-    flushMessages(false);
+  private void sendRetryWarnings(int messageIndex) throws Exception {
+    for (int attempt : backendConnection.takeRetryWarnings(messageIndex)) {
+      new NoticeResponse(
+              connectionHandler.getConnectionMetadata().getOutputStream(),
+              SQLState.Warning,
+              NoticeSeverity.WARNING,
+              "Retrying read/write transaction (attempt " + attempt + ")",
+              null)
+          .send(false);
+    }
   }
 
-  private void flushMessages(boolean includeReadyResponse) throws Exception {
-    addEvent("Flushing messages");
-    logger.log(Level.FINER, Logging.format("Flushing messages", Action.Starting));
+  private void flushMessages(Runnable execute, boolean includeReadyResponse) throws Exception {
     try {
+      try {
+        execute.run();
+      } catch (RuntimeException exception) {
+        // A failed implicit commit bypasses the normal message loop.
+        sendRetryWarnings(SYNC_MESSAGE_INDEX);
+        throw exception;
+      }
+      addEvent("Flushing messages");
+      logger.log(Level.FINER, Logging.format("Flushing messages", Action.Starting));
       for (int i = 0; i < messages.size(); i++) {
         AbstractQueryProtocolMessage message = messages.get(i);
         logger.log(
             Level.FINEST,
             Logging.format(
                 "Flushing message", Action.Starting, () -> String.format("Message: %s", message)));
+        sendRetryWarnings(i);
         message.flush();
         logger.log(
             Level.FINEST,
@@ -253,6 +267,8 @@ public class ExtendedQueryProtocolHandler {
       if (Thread.interrupted()) {
         throw PGExceptionFactory.newQueryCancelledException();
       }
+      // An implicit commit can retry at Sync, after all buffered statements have run.
+      sendRetryWarnings(SYNC_MESSAGE_INDEX);
       if (includeReadyResponse) {
         ReadyResponse.send(
             connectionHandler.getConnectionMetadata().getOutputStream(),
@@ -262,6 +278,7 @@ public class ExtendedQueryProtocolHandler {
       recordException(exception);
       throw exception;
     } finally {
+      backendConnection.clearRetryWarnings();
       connectionHandler.getConnectionMetadata().getOutputStream().flush();
       boolean shouldTrimToSize = messages.size() > MAX_BUFFER_CAPACITY;
       messages.clear();
