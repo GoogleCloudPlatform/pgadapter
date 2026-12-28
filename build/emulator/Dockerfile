@@ -1,7 +1,7 @@
 ################################################################################
 #                                   EMULATOR                                   #
 ################################################################################
-FROM gcr.io/cloud-spanner-emulator/emulator:1.5.62@sha256:b8d3977d9904f5d1b8ba921fc42bb968d75025befd1930d0d497966789f64a9f AS emulator
+FROM gcr.io/cloud-spanner-emulator/emulator:1.5.63@sha256:914500962181ddda88e9a9e4ab58dc2115abbe82920c82989a7e1def05f998a2 AS emulator
 
 ################################################################################
 #                                     PGADAPTER                                #
