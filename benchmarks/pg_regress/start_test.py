@@ -95,9 +95,9 @@ def main():
         print(f"Spanner database path: projects/{args.project}/instances/{args.instance}/databases/{database_name}")
 
     # 1. configure (at project root directory)
-    execute_cmd("./configure --without-icu --without-readline --without-zlib", "../../..")
+    execute_cmd("./configure --without-icu --without-readline --without-zlib", "../../..", exit_on_error=True)
     # 2. make pg_regress binary
-    execute_cmd("make")
+    execute_cmd("make", exit_on_error=True)
     # 3. start pgadapter + emulator container
     if args.target == "spanner_prod":
         execute_cmd(f"gcloud spanner databases create {database_name} --instance={args.instance} --database-dialect=POSTGRESQL")

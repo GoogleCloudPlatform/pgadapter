@@ -58,11 +58,11 @@ jobs:
           cp pgadapter/benchmarks/pg_regress/*.patch postgres/src/test/regress/
           cp pgadapter/benchmarks/pg_regress/*.py postgres/src/test/regress/
       - name: Apply patches
-        working-directory: ./postgres/src/test/regress/
+        working-directory: ./postgres
         run: |
-          git apply expected.patch
-          git apply sql.patch
-          git apply code.patch
+          git apply src/test/regress/expected.patch
+          git apply src/test/regress/sql.patch
+          git apply src/test/regress/code.patch
       - name: Run test
         working-directory: ./postgres/src/test/regress/
         run: |
