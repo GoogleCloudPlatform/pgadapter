@@ -64,6 +64,20 @@ else
   GCS_BUCKET_PATH="gs://pgadapter-pg-regress/cloud-prod-results"
 fi
 
+# Clean up stale DBs.
+if [[ "$SPANNER_ENV" != "internal-emulator" ]]; then
+  cutoff_iso=$(date -u -d '48 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+  stale_dbs=$(gcloud spanner databases list \
+    --instance="$INSTANCE_ID" \
+    --filter="name:/databases/pg_regress_ AND createTime<\"${cutoff_iso}\"" \
+    --format="value(name.basename())" || true)
+
+  for db in $stale_dbs; do
+    echo "Deleting stale database: $db"
+    gcloud spanner databases delete "$db" --instance="$INSTANCE_ID" --quiet || true
+  done
+fi
+
 # Display commands being run.
 # WARNING: please only enable 'set -x' if necessary for debugging, and be very
 #  careful if you handle credentials (e.g. from Keystore) with 'set -x':
