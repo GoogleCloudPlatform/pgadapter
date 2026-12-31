@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.57.4](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.57.3...v0.57.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** update Cloud Spanner Emulator to 1.5.63 ([#5367](https://github.com/GoogleCloudPlatform/pgadapter/issues/5367)) ([717ca06](https://github.com/GoogleCloudPlatform/pgadapter/commit/717ca068570598af991743bf7d2e4f5ac8390b0f))
+* **deps:** update eclipse-temurin:25-jre-noble base image index digest ([#5334](https://github.com/GoogleCloudPlatform/pgadapter/issues/5334)) ([4f85a80](https://github.com/GoogleCloudPlatform/pgadapter/commit/4f85a80165cd88d71d8734da597b4ca2ce9d6229))
+
 ## [0.57.3](https://github.com/GoogleCloudPlatform/pgadapter/compare/v0.57.2...v0.57.3) (2026-12-17)
 
 
