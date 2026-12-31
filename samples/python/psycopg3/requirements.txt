@@ -1,5 +1,5 @@
 psycopg[binary]~=3.3.11
-testcontainers~=4.15.0
+testcontainers~=4.16.0
 requests==2.34.2
 google~=3.0.0
 google.auth~=2.63.7
