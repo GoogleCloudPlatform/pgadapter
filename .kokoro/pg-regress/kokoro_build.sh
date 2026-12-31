@@ -5,7 +5,14 @@ set -x
 set -e
 
 export PYTHONUNBUFFERED=1
-export PGOPTIONS="-c statement_timeout=60000"
+
+if [[ "$SPANNER_ENV" == "internal-emulator" ]]; then
+  export PGOPTIONS="-c statement_timeout=60000"
+else
+  # Cloud Spanner DDL LROs can exceed 60s; timing out client-side leaves the
+  # LRO running in Spanner's serial DDL queue and causes cascading timeouts.
+  export PGOPTIONS="-c statement_timeout=600000"
+fi
 
 sudo apt update && sudo apt install uuid-runtime
 
