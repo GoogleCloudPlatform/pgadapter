@@ -213,6 +213,12 @@ execute much slower than they should, as they have to wait for the internal retr
 first. You can find statements that waited for a transaction retry by adding the filter
 `HasLabel:pgadapter.retry_attempt`.
 
+You can also detect retries without tracing. PGAdapter sends a PostgreSQL warning
+(`SQLSTATE 01000`) for each internal retry, for example
+`Retrying read/write transaction (attempt 1)`. The warning does not indicate whether
+the retry succeeded. Set `client_min_messages` to `error` to suppress warnings
+without disabling retries.
+
 ![PGAdapter Cloud Trace - Filter for retried transactions](img/trace_filter_retry_attempt.png?raw=true "PGAdapter Cloud Trace - Filter for retried transactions")
 
 Note from the above screenshot:
