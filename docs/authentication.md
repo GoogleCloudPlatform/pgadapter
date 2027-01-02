@@ -34,8 +34,9 @@ PGAdapter will require all connections to supply credentials for each connection
 with the `-a` command line argument. The credentials are sent as a password message. The password
 message must contain one of the following:
 1. The password field can contain a valid OAuth2 token. The username must be `oauth2`.
-2. The password field can contain the JSON payload of a credentials file, for example the contents
-   of a service account key file. The username will be ignored in this case.
+2. The password field can contain the JSON payload of a service account key file. The username will
+   be ignored in this case. Note: User account credentials files are not supported in `-a` mode; use
+   an OAuth2 access token with username `oauth2` instead.
 3. The username field can contain the email address of a service account and the password field can
    contain a private key for that service account. Note: The password must include the
    `-----BEGIN PRIVATE KEY-----` and `-----END PRIVATE KEY-----` header and footer.
@@ -52,14 +53,14 @@ java -jar pgadapter.jar -p my-project -i my-instance -a
 PGPASSWORD=$(gcloud auth application-default print-access-token --quiet) \
    psql -U oauth2 -h /tmp -d my-database
 
-# Set the PG password to the contents of a credentials file. This can be both a service account or a
-# user account file. The username will be ignored by PGAdapter.
-PGPASSWORD=$(cat /path/to/credentials.json) psql -h /tmp -d my-database
+# Set the PG password to the contents of a service account credentials file. The username will be
+# ignored by PGAdapter.
+PGPASSWORD=$(cat /path/to/service-account-credentials.json) psql -h /tmp -d my-database
 
 # Use the private key of a service account and the client email address for the account.
 # This example extracts the private key from a credentials file, but you can also read it from any
 # other file or copy-paste it into the password prompt. 
-PGPASSWORD=$(grep -o '"private_key": "[^"]*' /path/to/credentials.json | grep -o '[^"]*$') \
+PGPASSWORD=$(grep -o '"private_key": "[^"]*' /path/to/service-account-credentials.json | grep -o '[^"]*$') \
    psql -h /tmp -p 5433 -U service-account-name@my-project.iam.gserviceaccount.com -d my-database
 ```
 
@@ -73,10 +74,10 @@ qualified database name.
 # The -a argument instructs PGAdapter to require authentication.
 java -jar pgadapter.jar -a
 
-# Set the PG password to the contents of a credentials file. This can be both a service account or a
-# user account file. The username will be ignored by PGAdapter.
+# Set the PG password to the contents of a service account credentials file. The username will be
+# ignored by PGAdapter.
 # Specify the database using a fully qualified name between quotes.
-PGPASSWORD=$(cat /path/to/credentials.json) \
+PGPASSWORD=$(cat /path/to/service-account-credentials.json) \
   psql -h /tmp -d "projects/my-project/instances/my-instance/databases/my-database"
 ```
 

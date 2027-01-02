@@ -856,15 +856,6 @@ public class OptionsMetadata {
               + "Use the options -p <project-id> -i <instance-id> -d <database-id> to specify the "
               + "database that all connections to this instance of PGAdapter should use.");
     }
-    if ((usesOmniType
-            || (this.commandLine.hasOption(OPTION_PROJECT_ID)
-                && this.commandLine.hasOption(OPTION_INSTANCE_ID)))
-        && this.commandLine.hasOption(OPTION_DATABASE_NAME)) {
-      this.defaultConnectionUrl =
-          buildConnectionURL(this.commandLine.getOptionValue(OPTION_DATABASE_NAME));
-    } else {
-      this.defaultConnectionUrl = null;
-    }
     this.proxyPort = buildProxyPort(commandLine);
     this.socketFile = buildSocketFile(commandLine);
     this.maxBacklog = buildMaxBacklog(commandLine);
@@ -917,6 +908,15 @@ public class OptionsMetadata {
     this.allowShutdownStatement = commandLine.hasOption(OPTION_ALLOW_SHUTDOWN_STATEMENT);
     this.command = commandLine.getOptionValue(OPTION_COMMAND);
     this.startupTimeout = startupTimeout;
+    if ((usesOmniType
+            || (this.commandLine.hasOption(OPTION_PROJECT_ID)
+                && this.commandLine.hasOption(OPTION_INSTANCE_ID)))
+        && this.commandLine.hasOption(OPTION_DATABASE_NAME)) {
+      this.defaultConnectionUrl =
+          buildConnectionURL(this.commandLine.getOptionValue(OPTION_DATABASE_NAME));
+    } else {
+      this.defaultConnectionUrl = null;
+    }
   }
 
   /**
