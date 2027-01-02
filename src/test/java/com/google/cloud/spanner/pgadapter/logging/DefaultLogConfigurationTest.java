@@ -15,16 +15,28 @@
 package com.google.cloud.spanner.pgadapter.logging;
 
 import static com.google.cloud.spanner.pgadapter.logging.DefaultLogConfiguration.shouldUseDefaultLogging;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.logging.Level;
+import java.util.logging.LogManager;
+import java.util.logging.Logger;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
 
 @RunWith(JUnit4.class)
 public class DefaultLogConfigurationTest {
+  @Rule public TemporaryFolder folder = new TemporaryFolder();
 
   @Test
   public void testShouldUseDefaultLogging() {
@@ -45,6 +57,67 @@ public class DefaultLogConfigurationTest {
         "java.util.logging.config.class",
         "TestClass",
         () -> assertFalse(shouldUseDefaultLogging(new String[0])));
+  }
+
+  @Test
+  public void testConfigureLoggingReloadsCustomConfigFileAfterLogManagerInit() throws Exception {
+    String loggerName = "com.google.cloud.spanner.pgadapter.logging.test.custom";
+    // Initialize LogManager before setting java.util.logging.config.file, matching Server.<clinit>.
+    Logger logger = Logger.getLogger(loggerName);
+    logger.setLevel(null);
+
+    File configFile = folder.newFile("custom-logging.properties");
+    Files.write(
+        configFile.toPath(), (loggerName + ".level = FINE\n").getBytes(StandardCharsets.UTF_8));
+
+    String originalConfigFile = System.getProperty("java.util.logging.config.file");
+    String originalConfigClass = System.getProperty("java.util.logging.config.class");
+    try {
+      System.setProperty("java.util.logging.config.file", configFile.getAbsolutePath());
+      System.clearProperty("java.util.logging.config.class");
+
+      DefaultLogConfiguration.configureLogging(new String[0]);
+
+      assertEquals(Level.FINE, Logger.getLogger(loggerName).getLevel());
+    } finally {
+      restoreSystemProperty("java.util.logging.config.file", originalConfigFile);
+      restoreSystemProperty("java.util.logging.config.class", originalConfigClass);
+      LogManager.getLogManager().readConfiguration();
+    }
+  }
+
+  @Test
+  public void testConfigureLoggingWarnsAndContinuesOnMissingConfigFile() throws Exception {
+    String originalConfigFile = System.getProperty("java.util.logging.config.file");
+    String originalConfigClass = System.getProperty("java.util.logging.config.class");
+    PrintStream originalErr = System.err;
+    ByteArrayOutputStream errStream = new ByteArrayOutputStream();
+    System.setErr(new PrintStream(errStream));
+
+    try {
+      System.setProperty("java.util.logging.config.file", "/does/not/exist/logging.properties");
+      System.clearProperty("java.util.logging.config.class");
+
+      DefaultLogConfiguration.configureLogging(new String[0]);
+
+      String errOutput = errStream.toString();
+      assertTrue(
+          "Expected warning for unreadable logging configuration in: " + errOutput,
+          errOutput.contains("Failed to load custom logging configuration"));
+    } finally {
+      System.setErr(originalErr);
+      restoreSystemProperty("java.util.logging.config.file", originalConfigFile);
+      restoreSystemProperty("java.util.logging.config.class", originalConfigClass);
+      LogManager.getLogManager().readConfiguration();
+    }
+  }
+
+  private static void restoreSystemProperty(String key, String value) {
+    if (value == null) {
+      System.clearProperty(key);
+    } else {
+      System.setProperty(key, value);
+    }
   }
 
   void runWithSystemProperty(String key, String value, Runnable runnable) {
