@@ -22,6 +22,7 @@ import io
 import json
 import os
 import socket
+import tarfile
 import time
 import google.auth
 import google.oauth2.credentials
@@ -77,16 +78,28 @@ def start_pgadapter(project: str,
                     + " -x -c /credentials.json")
     container.start()
     # Determine the credentials that should be used by PGAdapter and write these
-    # to a file in the container.
+    # to a file in the container without requiring a shell.
     credentials_info = _determine_credentials(credentials)
-    container.exec("sh -c 'cat <<EOT >> /credentials.json\n"
-                   + json.dumps(credentials_info, indent=0)
-                   + "\nEOT'")
+    _write_credentials_to_container(container, credentials_info)
   # Wait until PGAdapter has started and is listening on the exposed port.
   wait_for_logs(container, "PostgreSQL version:")
   port = container.get_exposed_port("5432")
   _wait_for_port(port=int(port))
   return container, port
+
+
+def _write_credentials_to_container(container: DockerContainer,
+                                    credentials_info: dict):
+  payload = json.dumps(credentials_info, indent=0).encode("utf-8")
+  tar_stream = io.BytesIO()
+  with tarfile.open(fileobj=tar_stream, mode="w") as tar:
+    tar_info = tarfile.TarInfo(name="credentials.json")
+    tar_info.size = len(payload)
+    tar_info.mode = 0o400
+    tar_info.uid = 0
+    tar_info.gid = 0
+    tar.addfile(tar_info, io.BytesIO(payload))
+  container.get_wrapped_container().put_archive("/", tar_stream.getvalue())
 
 
 def _determine_credentials(credentials: str):

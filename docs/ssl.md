@@ -69,17 +69,17 @@ psql "\
 This section shows how to generate and use a self-signed private key when running PGAdapter with
 Docker.
 
-1. Start an interactive shell session using the PGAdapter Docker image. This will also map the
-   current directory to the `/data` directory in the container. Everything that is written to that
-   directory will also be written to the current directory on the host machine.
+1. Start an interactive shell session using a JRE image that includes `keytool` (the PGAdapter Docker
+   image is distroless and does not include `/bin/bash` or `keytool`). This maps the current
+   directory to the `/data` directory in the container so everything written there is saved on the
+   host machine.
 
 ```shell
-docker pull gcr.io/cloud-spanner-pg-adapter/pgadapter
-docker run -it \
+docker run -it --rm \
   --entrypoint /bin/bash \
   -v $(pwd):/data \
   -w /data \
-  gcr.io/cloud-spanner-pg-adapter/pgadapter
+  eclipse-temurin:25-jre
 ```
 
 2. Generate a private key. Replace the CN and SAN (Subject Alternative Name) with the actual host

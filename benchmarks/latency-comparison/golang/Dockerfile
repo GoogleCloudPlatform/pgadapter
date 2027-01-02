@@ -32,9 +32,13 @@ COPY . ./
 # Build the binary.
 RUN go build -v -o benchmark
 
-# Create the application image based on the PGAdapter Docker image.
-# This will include PGAdapter and all its dependencies in the Docker image.
-FROM gcr.io/cloud-spanner-pg-adapter/pgadapter
+# Extract PGAdapter artifacts from the distroless PGAdapter Docker image.
+FROM gcr.io/cloud-spanner-pg-adapter/pgadapter AS pgadapter
+
+# Use a shell-enabled JRE runtime image to run both PGAdapter and the benchmark app.
+FROM eclipse-temurin:25-jre-noble
+
+COPY --from=pgadapter /home/pgadapter /home/pgadapter
 
 # Copy the app-server binary to the production image from the builder stage.
 COPY --from=builder /app/benchmark /app/benchmark
