@@ -37,9 +37,20 @@ The PGAdapter options in the `docker run` command that are used in the above exa
 
 ### Distroless Docker Image
 
-We also publish a [distroless Docker image](https://github.com/GoogleContainerTools/distroless) for
-PGAdapter under the tag `gcr.io/cloud-spanner-pg-adapter/pgadapter-distroless`. This Docker image
-runs PGAdapter as a non-root user.
+Both `gcr.io/cloud-spanner-pg-adapter/pgadapter` and `gcr.io/cloud-spanner-pg-adapter/pgadapter-emulator`
+are built on a [distroless Java base image](https://github.com/GoogleContainerTools/distroless) and run
+as UID `0` to preserve compatibility with host `0600` bind-mounted credentials.
+
+We also publish a non-root variant under the tag `gcr.io/cloud-spanner-pg-adapter/pgadapter-distroless`,
+which runs PGAdapter as a non-root user (`UID 65532`).
+
+These images do not contain a shell or a package manager. This means that:
+* `docker exec` with a shell, `--entrypoint /bin/bash`, and `RUN` instructions in a Dockerfile that
+  uses one of these images as its final base image do not work. Copy `/home/pgadapter` into an image
+  that includes a JRE and a shell if you need these.
+* Options in the form `--name=value` must each be passed as a separate argument.
+* Relative paths are resolved against the working directory of the container. The default is
+  `/home/pgadapter`.
 
 ```shell
 docker pull gcr.io/cloud-spanner-pg-adapter/pgadapter-distroless
@@ -94,7 +105,9 @@ The above example uses `/var/pgadapter` as the directory for Unix Domain Sockets
 ## Passing JVM Options
 
 PGAdapter is a Java application. You can set the JVM options that PGAdapter should
-use by setting the `JDK_JAVA_OPTIONS` environment variable when running the Docker container.
+use by setting the `JDK_JAVA_OPTIONS` environment variable when running the Docker container
+(this is also required for JVM startup properties such as `-Djava.util.logging.manager` that
+must be set before the JVM initializes).
 
 ```shell
 docker run \

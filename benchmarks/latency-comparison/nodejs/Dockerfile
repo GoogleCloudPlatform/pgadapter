@@ -12,9 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Create the application image based on the PGAdapter Docker image.
-# This will include PGAdapter and all its dependencies in the Docker image.
-FROM gcr.io/cloud-spanner-pg-adapter/pgadapter
+# Extract PGAdapter artifacts from the distroless PGAdapter Docker image.
+FROM gcr.io/cloud-spanner-pg-adapter/pgadapter AS pgadapter
+
+# Use a shell-enabled JRE runtime image to install Node.js and run PGAdapter + the benchmark app.
+FROM eclipse-temurin:25-jre-noble
+
+COPY --from=pgadapter /home/pgadapter /home/pgadapter
 
 # Install Node and npm
 RUN apt-get update && \

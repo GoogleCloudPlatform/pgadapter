@@ -93,9 +93,12 @@ See [Options](#Options) for an explanation of all further options.
 
 #### Distroless Docker Image
 
-We also publish a [distroless Docker image](https://github.com/GoogleContainerTools/distroless) for
-PGAdapter under the tag `gcr.io/cloud-spanner-pg-adapter/pgadapter-distroless`. This Docker image
-runs PGAdapter as a non-root user.
+The default `gcr.io/cloud-spanner-pg-adapter/pgadapter` image is built on a
+[distroless Java base image](https://github.com/GoogleContainerTools/distroless) (no shell or
+package manager) and runs as UID `0` so host-mounted credentials remain readable without extra
+permissions changes. We also publish a non-root variant under the tag
+`gcr.io/cloud-spanner-pg-adapter/pgadapter-distroless` that runs PGAdapter as a non-root user
+(`UID 65532`). See [docs/docker.md](docs/docker.md) for details.
 
 ```shell
 docker pull gcr.io/cloud-spanner-pg-adapter/pgadapter-distroless
