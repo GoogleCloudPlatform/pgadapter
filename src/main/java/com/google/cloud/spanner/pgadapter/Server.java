@@ -49,6 +49,9 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
@@ -90,12 +93,93 @@ public class Server {
   }
 
   /**
+   * Preprocesses raw CLI arguments for direct container execution by splitting combined
+   * flag-prefixed tokens and applying {@code -D} system properties.
+   */
+  @VisibleForTesting
+  static String[] preprocessArgs(@Nullable String[] args) {
+    if (args == null || args.length == 0) {
+      return new String[0];
+    }
+    List<String> result = new ArrayList<>(args.length);
+    boolean previousWasCommandFlag = false;
+    for (String rawArg : args) {
+      if (rawArg == null) {
+        continue;
+      }
+      if (previousWasCommandFlag) {
+        // Never split or reinterpret the command string passed after -cmd / --command.
+        result.add(rawArg);
+        previousWasCommandFlag = false;
+        continue;
+      }
+      String trimmed = rawArg.trim();
+      if (trimmed.startsWith("-D")) {
+        // A single container argument can hold several -D options, while a value can also contain
+        // spaces.
+        for (String property : trimmed.split("\\s+(?=-D)")) {
+          applySystemProperty(property);
+        }
+        continue;
+      }
+      if ("-cmd".equals(trimmed) || "--command".equals(trimmed)) {
+        result.add(trimmed);
+        previousWasCommandFlag = true;
+        continue;
+      }
+      int firstWhitespace = indexOfWhitespace(trimmed);
+      if (firstWhitespace > 0) {
+        String firstToken = trimmed.substring(0, firstWhitespace);
+        if ("-cmd".equals(firstToken) || "--command".equals(firstToken)) {
+          // Split combined "-cmd <command>" / "--command <command>" into flag + verbatim command.
+          result.add(firstToken);
+          result.add(trimmed.substring(firstWhitespace).trim());
+          continue;
+        }
+        int equalsIndex = trimmed.indexOf('=');
+        if (trimmed.startsWith("-") && (equalsIndex < 0 || firstWhitespace < equalsIndex)) {
+          Collections.addAll(result, trimmed.split("\\s+"));
+          continue;
+        }
+      }
+      result.add(rawArg);
+    }
+    return result.toArray(new String[0]);
+  }
+
+  private static void applySystemProperty(String arg) {
+    String body = arg.substring(2);
+    if (body.isEmpty() || body.startsWith("=")) {
+      throw new IllegalArgumentException("Invalid system property option: " + arg);
+    }
+    int equalsIndex = body.indexOf('=');
+    String key = equalsIndex >= 0 ? body.substring(0, equalsIndex) : body;
+    String value = equalsIndex >= 0 ? body.substring(equalsIndex + 1) : "";
+    System.setProperty(key, value);
+    if ("java.util.logging.manager".equals(key)) {
+      System.err.println(
+          "Warning: -Djava.util.logging.manager cannot take effect after JVM startup; set it via"
+              + " JDK_JAVA_OPTIONS instead.");
+    }
+  }
+
+  private static int indexOfWhitespace(String value) {
+    for (int i = 0; i < value.length(); i++) {
+      if (Character.isWhitespace(value.charAt(i))) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /**
    * Runs PGAdapter and returns the exit code that this process should use. Returns zero without
    * blocking when PGAdapter is started in the background, as the proxy keeps the JVM alive.
    */
   @VisibleForTesting
   static int run(String[] args) {
     try {
+      args = preprocessArgs(args);
       DefaultLogConfiguration.configureLogging(args);
       OptionsMetadata optionsMetadata = extractMetadata(args, System.out);
       OpenTelemetry openTelemetry = setupOpenTelemetry(optionsMetadata);

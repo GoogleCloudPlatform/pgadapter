@@ -14,9 +14,12 @@
 
 package com.google.cloud.spanner.pgadapter;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeFalse;
 import static org.junit.Assume.assumeNotNull;
@@ -554,6 +557,171 @@ public class ServerTest {
         return loaded;
       }
     }
+  }
+
+  @Test
+  public void testPreprocessArgsSplitsCombinedFlagsAndParsesMetadata() throws Exception {
+    String[] split =
+        Server.preprocessArgs(
+            new String[] {
+              "-p my-project", "-dir /sockets", "-c \"\"", "-c /home/o'brien/c.json", "-x"
+            });
+    assertArrayEquals(
+        new String[] {
+          "-p", "my-project", "-dir", "/sockets", "-c", "\"\"", "-c", "/home/o'brien/c.json", "-x"
+        },
+        split);
+
+    String[] gkeArgs =
+        Server.preprocessArgs(
+            new String[] {
+              "-p my-project", "-i my-instance", "-d my-db", "-dir /sockets", "-c \"\"", "-x"
+            });
+    OptionsMetadata gkeMetadata = new OptionsMetadata(gkeArgs);
+    assertEquals("my-project", gkeMetadata.getTelemetryProjectId());
+    assertEquals("/sockets/.s.PGSQL.5432", gkeMetadata.getSocketFile(5432));
+    assertFalse(gkeMetadata.getDefaultConnectionUrl().contains("credentials="));
+    assertTrue(gkeMetadata.disableLocalhostCheck());
+
+    File apostropheDir = folder.newFolder("o'brien");
+    File credsFile = new File(apostropheDir, "c.json");
+    Files.asCharSink(credsFile, StandardCharsets.UTF_8).write("{}");
+    String[] apostropheArgs =
+        Server.preprocessArgs(
+            new String[] {
+              "-p my-project",
+              "-i my-instance",
+              "-d my-db",
+              "-c " + credsFile.getAbsolutePath(),
+              "-x"
+            });
+    OptionsMetadata apostropheMetadata = new OptionsMetadata(apostropheArgs);
+    assertTrue(
+        apostropheMetadata
+            .getDefaultConnectionUrl()
+            .contains("credentials=" + credsFile.getAbsolutePath()));
+    assertTrue(apostropheMetadata.disableLocalhostCheck());
+  }
+
+  @Test
+  public void testPreprocessArgsTrimsLeadingWhitespaceAndSplitsMultiFlagTokens() {
+    assertArrayEquals(
+        new String[] {"-p", "proj", "-i", "inst", "-x", "-c", "/creds.json"},
+        Server.preprocessArgs(new String[] {"   -p proj -i inst -x -c /creds.json"}));
+    assertArrayEquals(
+        new String[] {"-c", "/creds.json", "-x"},
+        Server.preprocessArgs(new String[] {"-c /creds.json -x"}));
+  }
+
+  @Test
+  public void testPreprocessArgsPreservesNonFlagValuesEqualsAndCommands() {
+    String[][][] cases =
+        new String[][][] {
+          {{"-c", "/a b/c.json"}, {"-c", "/a b/c.json"}},
+          {{"--credentials-file=/a b/c.json"}, {"--credentials-file=/a b/c.json"}},
+          {{"-cmd", "psql -c '1'"}, {"-cmd", "psql -c '1'"}},
+          {{"-cmd psql -c '1'"}, {"-cmd", "psql -c '1'"}},
+          {{"--command=psql -c '1'"}, {"--command=psql -c '1'"}},
+          {{"--command", "psql -c '1'"}, {"--command", "psql -c '1'"}},
+          {{"--command psql -c '1'"}, {"--command", "psql -c '1'"}},
+        };
+    for (String[][] testCase : cases) {
+      assertArrayEquals(testCase[1], Server.preprocessArgs(testCase[0]));
+    }
+  }
+
+  @Test
+  public void testPreprocessArgsAppliesSystemPropertiesAndWarnsOnLoggingManager() {
+    String[] keys =
+        new String[] {"javax.net.ssl.keyStore", "flagOnly", "my.path", "java.util.logging.manager"};
+    String[] originals = new String[keys.length];
+    for (int i = 0; i < keys.length; i++) {
+      originals[i] = System.getProperty(keys[i]);
+    }
+    PrintStream originalErr = System.err;
+    ByteArrayOutputStream errStream = new ByteArrayOutputStream();
+    System.setErr(new PrintStream(errStream));
+
+    try {
+      String[] result =
+          Server.preprocessArgs(
+              new String[] {
+                "-Djavax.net.ssl.keyStore=/data/k.p12",
+                "-DflagOnly",
+                "-Dmy.path=/a b/c",
+                "-Djava.util.logging.manager=X",
+                "-x"
+              });
+      assertArrayEquals(new String[] {"-x"}, result);
+      assertEquals("/data/k.p12", System.getProperty("javax.net.ssl.keyStore"));
+      assertEquals("", System.getProperty("flagOnly"));
+      assertEquals("/a b/c", System.getProperty("my.path"));
+      assertEquals("X", System.getProperty("java.util.logging.manager"));
+      String errOutput = errStream.toString();
+      assertTrue(
+          "Expected warning for java.util.logging.manager in: " + errOutput,
+          errOutput.contains("java.util.logging.manager")
+              && errOutput.contains("JDK_JAVA_OPTIONS"));
+    } finally {
+      System.setErr(originalErr);
+      for (int i = 0; i < keys.length; i++) {
+        if (originals[i] == null) {
+          System.clearProperty(keys[i]);
+        } else {
+          System.setProperty(keys[i], originals[i]);
+        }
+      }
+    }
+  }
+
+  @Test
+  public void testPreprocessArgsSplitsCombinedSystemProperties() {
+    String firstKey = "pgadapter.test.combined.first";
+    String secondKey = "pgadapter.test.combined.second";
+    try {
+      assertArrayEquals(
+          new String[] {"-x"},
+          Server.preprocessArgs(
+              new String[] {"-D" + firstKey + "=/a b/c  -D" + secondKey + "=two", "-x"}));
+      assertEquals("/a b/c", System.getProperty(firstKey));
+      assertEquals("two", System.getProperty(secondKey));
+    } finally {
+      System.clearProperty(firstKey);
+      System.clearProperty(secondKey);
+    }
+  }
+
+  @Test
+  public void testPreprocessArgsRejectsMalformedSystemProperties() {
+    for (String badArg : new String[] {"-D", "-D=val"}) {
+      IllegalArgumentException exception =
+          assertThrows(
+              IllegalArgumentException.class, () -> Server.preprocessArgs(new String[] {badArg}));
+      assertEquals("Invalid system property option: " + badArg, exception.getMessage());
+    }
+
+    PrintStream originalOut = System.out;
+    PrintStream originalErr = System.err;
+    ByteArrayOutputStream outStream = new ByteArrayOutputStream();
+    ByteArrayOutputStream errStream = new ByteArrayOutputStream();
+    System.setOut(new PrintStream(outStream));
+    System.setErr(new PrintStream(errStream));
+    try {
+      assertEquals(1, Server.run(new String[] {"-D=val"}));
+      assertTrue(
+          "Expected startup error on stderr: " + errStream,
+          errStream.toString().contains("Invalid system property option: -D=val"));
+    } finally {
+      System.setOut(originalOut);
+      System.setErr(originalErr);
+    }
+  }
+
+  @Test
+  public void testPreprocessArgsHandlesNullAndEmptyInputs() {
+    assertArrayEquals(new String[0], Server.preprocessArgs(null));
+    assertArrayEquals(new String[0], Server.preprocessArgs(new String[0]));
+    assertArrayEquals(new String[] {"-x"}, Server.preprocessArgs(new String[] {null, "-x"}));
   }
 
   private static boolean isWindows() {

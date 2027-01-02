@@ -28,16 +28,29 @@ public class DefaultLogConfiguration {
               DefaultLogConfiguration.class
                   .getClassLoader()
                   .getResourceAsStream("default-logging.properties"));
+    } else if (hasCustomLoggingConfig()) {
+      // Reload LogManager in case java.util.logging.config.* was applied after LogManager
+      // initialized during class loading (e.g. via Server.preprocessArgs on distroless).
+      try {
+        LogManager.getLogManager().readConfiguration();
+      } catch (IOException exception) {
+        System.err.printf(
+            "Failed to load custom logging configuration: %s%n", exception.getMessage());
+      }
     }
   }
 
   static boolean shouldUseDefaultLogging(String[] args) {
-    return System.getProperty("java.util.logging.config.file") == null
-        && System.getProperty("java.util.logging.config.class") == null
+    return !hasCustomLoggingConfig()
         && (args == null
             || Arrays.stream(args)
                 .noneMatch(
                     arg -> arg.equals("--enable_legacy_logging") || arg.equals("-legacy_logging")));
+  }
+
+  private static boolean hasCustomLoggingConfig() {
+    return System.getProperty("java.util.logging.config.file") != null
+        || System.getProperty("java.util.logging.config.class") != null;
   }
 
   public static void disableLogging() throws IOException {
